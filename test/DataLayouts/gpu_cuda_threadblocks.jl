@@ -165,3 +165,60 @@ end
         end
     end
 end
+
+# Code compiled into an image keeps the levels of shared memory of the device it was compiled
+# on, and checks that the device it runs on has the same levels.
+@testset "shared memory levels in code of an image" begin
+    codes = map(Iterators.product((:medium, :large, :max), (4, 32, 64, 128))) do (L, N)
+        bytes = ext.shmem_level_bytes(Val(L), Val(N))
+        @test ext.shmem_level_bytes_code(L, N, false) === bytes
+        code = ext.shmem_level_bytes_code(L, N, true)
+        @test code isa Expr
+        @test Core.eval(ext, code) === bytes
+        code
+    end
+    # An image compiled on a device with other levels throws instead. Running the code with
+    # twice the shared memory in the cached attributes stands in for such a device; no level
+    # is generated while they are overridden, so no generated code keeps their bytes.
+    attributes = ext.device_attributes()
+    try
+        ext.DEVICE_ATTRIBUTE_CACHE[] = merge(
+            attributes,
+            (;
+                max_shmem_per_sm = 2 * attributes.max_shmem_per_sm,
+                max_shmem_per_block_optin = 2 * attributes.max_shmem_per_block_optin,
+            ),
+        )
+        for code in codes
+            @test_throws ArgumentError Core.eval(ext, code)
+        end
+    finally
+        ext.DEVICE_ATTRIBUTE_CACHE[] = attributes
+    end
+    for L in (:none, 0, 74), in_image in (false, true)
+        @test ext.shmem_level_bytes_code(L, 64, in_image) === (L == :none ? 0 : L)
+    end
+
+    # The checked level is still inferred as a constant, so subscopes built from it are
+    # concrete types.
+    bytes = ext.shmem_level_bytes(Val(:medium), Val(64))
+    checked_subblock = Core.eval(
+        ext,
+        :(() -> ThisSubBlock{64, $(ext.shmem_level_bytes_code(:medium, 64, true))}()),
+    )
+    @test @inferred(checked_subblock()) === ext.ThisSubBlock{64, bytes, false}()
+
+    # Kernels skip the check, which reads the device attributes on the host. The check is
+    # passed to the kernel, which cannot read the non-constant global ext.
+    function check_in_kernel!(out, check, bytes)
+        @inbounds out[1] = check(:medium, 64, bytes)
+        return nothing
+    end
+    out = CUDA.zeros(Bool, 1)
+    CUDA.@cuda threads = 1 check_in_kernel!(
+        out,
+        ext.check_image_shmem_level_bytes,
+        bytes + 1,
+    )
+    @test Array(out)[1]
+end
