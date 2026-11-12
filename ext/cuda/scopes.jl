@@ -61,9 +61,48 @@ ThisHost() = ThisHost{:auto, :auto, :auto}()
 # Bytes of dynamic shared memory per thread at a level of DataLayouts.foreach_slice (:auto is
 # chosen per loop; see slice_subscope_at_level), for slices of N threads. They are a type
 # parameter of ThisSubBlock, so they are read from the device once per process by a generated
-# function; no slice loop runs while the extension precompiles.
+# function. Code that is compiled into an image (a precompiled package or a system image)
+# keeps the bytes of the device it was compiled on, so it also checks that they match the
+# device it runs on (see shmem_level_bytes_code).
 @generated shmem_level_bytes(::Val{L}, ::Val{N}) where {L, N} =
-    L isa Integer ? Int(L) : L == :none ? 0 : device_shmem_level_bytes(L, N)
+    shmem_level_bytes_code(L, N, ccall(:jl_generating_output, Cint, ()) != 0)
+
+# The body of shmem_level_bytes: the bytes of the level as a constant, preceded in code of
+# an image by a check that the device it runs on has the same bytes. The constant is still
+# returned, so the subscopes built from it are inferred as in any other code.
+function shmem_level_bytes_code(L, N, in_image, bytes = nothing)
+    L isa Integer && return Int(L)
+    L == :none && return 0
+    bytes = isnothing(bytes) ? device_shmem_level_bytes(L, N) : bytes
+    in_image || return bytes
+    return :(check_image_shmem_level_bytes($(QuoteNode(L)), $N, $bytes); $bytes)
+end
+
+# Throws if the device has different bytes at a level of shared memory than the device that
+# code of an image was compiled on. Kernels cannot read the device attributes, so they skip
+# the check, which the host has already done for the levels that a kernel is launched with.
+@inline check_image_shmem_level_bytes(L, N, bytes) =
+    bytes == device_shmem_level_bytes(L, N) ||
+    throw_image_shmem_level_mismatch(L, N, bytes)
+# Not CUDA.@device_override, which declares an overlay consistent with the host method (one
+# that returns the same values and throws for the same arguments); CUDA 6 moved the method
+# table of device code to CUDACore.
+const DEVICE_METHOD_TABLE =
+    isdefined(CUDA, :CUDACore) ? CUDA.CUDACore.method_table : CUDA.method_table
+Base.Experimental.@overlay DEVICE_METHOD_TABLE @inline check_image_shmem_level_bytes(
+    L,
+    N,
+    bytes,
+) = true
+
+@noinline throw_image_shmem_level_mismatch(L, N, bytes) =
+    throw(ArgumentError("Code that launches GPU loops over slices was precompiled (or \
+                         built into a system image) on a device with $bytes bytes of \
+                         shared memory per thread at the $L level for slices of $N \
+                         threads, but $(CUDA.device()) has \
+                         $(device_shmem_level_bytes(L, N)); precompile it again on this \
+                         device"))
+
 DataLayouts.with_shared_memory(::ThisHost{<:Any, R, W}, ::Val{L}) where {L, R, W} =
     ThisHost{L, R, W}()
 DataLayouts.with_register_cap(::ThisHost{L, <:Any, W}, ::Val{R}) where {L, R, W} =
