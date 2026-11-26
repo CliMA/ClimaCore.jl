@@ -4,6 +4,24 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] `Spaces.create_dss_buffer(field1, field2, ...)`
+  returns a `Topologies.MultiDSSBuffer`, whose per-field buffers share one send
+  buffer, one receive buffer, and one graph context, so that
+  `Spaces.weighted_dss!((field1, field2) => buffer)` and the three-phase
+  functions (`weighted_dss_start!`, `weighted_dss_internal!`,
+  `weighted_dss_ghost!`) post one message per neighboring process for all
+  fields. `Spaces.weighted_dss!(Y, buffer)` accepts a `FieldVector` with such a
+  buffer. The fields must share the communications context, the neighboring
+  processes, and the floating-point type. `DSSBuffer` has new fields
+  (`buf_offset`, `recv_target_idx`, `recv_target_offset`, `recv_target_rows`)
+  and one more type parameter, and its `recv_buf_idx` is a host `Matrix{Int}`.
+- ![][badge-🚀performance] On CUDA, the DSS halo exchange synchronizes the
+  device once before the sends and once after the receives; the multi-field
+  `Spaces.weighted_dss!` fills all send buffers before it starts any exchange.
+- ![][badge-🐛bugfix] On CUDA, `Topologies.load_from_recv_buffer!` adds the
+  received values of each node in the order of the CPU loop, so distributed
+  DSS results are deterministic and match the CPU results bitwise.
+
 v1.0.10
 -------
 
