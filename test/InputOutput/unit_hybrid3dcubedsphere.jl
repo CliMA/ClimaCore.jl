@@ -1,6 +1,7 @@
 using Test
 import ClimaCore
 using ClimaCore:
+    CommonSpaces,
     Geometry,
     Domains,
     Meshes,
@@ -11,6 +12,7 @@ using ClimaCore:
     DataLayouts,
     InputOutput
 
+import ClimaCore.Utilities.Cache
 using ClimaComms
 ClimaComms.@import_required_backends
 const comms_ctx = ClimaComms.context(ClimaComms.CPUSingleThreaded())
@@ -74,5 +76,31 @@ end
     end
     InputOutput.HDF5Reader(new_filename, comms_ctx) do reader
         @test InputOutput.read_field(reader, "Y") == Y
+    end
+end
+
+@testset "HDF5 restart test for a masked cubed sphere" begin
+    space = CommonSpaces.CubedSphereSpace(
+        Float32;
+        radius = 10,
+        h_elem = 4,
+        n_quad_points = 3,
+        enable_mask = true,
+        device = ClimaComms.device(comms_ctx),
+        context = comms_ctx,
+    )
+    Spaces.set_mask!(coords -> coords.lat > 0, space)
+    field = Fields.coordinate_field(space)
+    masked_filename = ClimaComms.bcast(comms_ctx, tempname(pwd()))
+    InputOutput.HDF5Writer(masked_filename, comms_ctx) do writer
+        InputOutput.write!(writer, field, "field")
+    end
+    # so that reading builds a new grid instead of reusing the cached one of `space`
+    Cache.clean_cache!()
+    InputOutput.HDF5Reader(masked_filename, comms_ctx) do reader
+        restart = InputOutput.read_field(reader, "field")
+        @test parent(restart) == parent(field)
+        @test parent(Spaces.get_mask(axes(restart)).is_active) ==
+              parent(Spaces.get_mask(space).is_active)
     end
 end

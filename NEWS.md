@@ -6,6 +6,8 @@ main
 
 - ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
   no longer hangs when the processes disagree on whether the file exists.
+- ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI
+  can be read back.
 
 v1.1.0
 -------
