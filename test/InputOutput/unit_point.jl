@@ -32,3 +32,19 @@ const comms_ctx = ClimaComms.context()
         )
     end
 end
+
+@testset "HDF5 write/read test for a Float32 field on a Float64 PointSpace" begin
+    space = Spaces.PointSpace(comms_ctx, Geometry.ZPoint(0.1))
+    field = Float32.(Fields.coordinate_field(space).z)
+    filename = tempname()
+    InputOutput.HDF5Writer(filename, comms_ctx) do writer
+        InputOutput.write!(writer, field, "field")
+    end
+    InputOutput.HDF5Reader(filename, comms_ctx) do reader
+        restart = InputOutput.read_field(reader, "field")
+        @test eltype(restart) == eltype(field)
+        @test parent(restart) == parent(field)
+        @test Spaces.local_geometry_data(axes(restart))[] ==
+              Spaces.local_geometry_data(space)[]
+    end
+end

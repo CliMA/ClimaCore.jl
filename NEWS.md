@@ -8,6 +8,8 @@ main
   no longer hangs when the processes disagree on whether the file exists.
 - ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI
   can be read back.
+- ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
+  that of the space can be read back.
 
 v1.1.0
 -------

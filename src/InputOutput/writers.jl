@@ -582,7 +582,7 @@ function write!(
     local_geometry_dataset = create_dataset(
         writer.file,
         "local_geometry_data/$name",
-        datatype(eltype(array)),
+        datatype(eltype(lg_array)),
         dataspace(size(lg_array)),
     )
     local_geometry_dataset[:] = lg_array
