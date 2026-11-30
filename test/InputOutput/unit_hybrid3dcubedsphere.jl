@@ -66,4 +66,13 @@ end
         restart_Y = InputOutput.read_field(reader, "Y") # read fieldvector from hdf5 file
         @test restart_Y == Y # test if restart is exact
     end
+
+    # With `overwrite = false`, all processes create a missing file together
+    new_filename = ClimaComms.bcast(comms_ctx, tempname(pwd()))
+    InputOutput.HDF5Writer(new_filename, comms_ctx; overwrite = false) do writer
+        InputOutput.write!(writer, Y, "Y")
+    end
+    InputOutput.HDF5Reader(new_filename, comms_ctx) do reader
+        @test InputOutput.read_field(reader, "Y") == Y
+    end
 end
