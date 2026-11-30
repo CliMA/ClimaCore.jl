@@ -174,6 +174,19 @@ function unique_name!(writer::HDF5Writer, name::AbstractString)
     return n == 1 ? String(name) : string(name, "_", n)
 end
 
+"""
+    group!(writer::HDF5Writer, path::AbstractString, attributes)
+
+Create the group `path` with `attributes`, `name => value` pairs, and return it.
+"""
+function group!(writer::HDF5Writer, path::AbstractString, attributes)
+    group = create_group(writer.file, path)
+    for (key, value) in attributes
+        write_attribute(group, key, value)
+    end
+    return group
+end
+
 # Domains
 """
     defaultname(obj)
@@ -213,20 +226,17 @@ function write_new!(
     domain::Domains.IntervalDomain,
     name::AbstractString = defaultname(domain),
 )
-    group = create_group(writer.file, "domains/$name")
-    write_attribute(group, "type", "IntervalDomain")
-    write_attribute(
-        group,
-        "coord_type",
-        string(nameof(typeof(domain.coord_min))),
+    attributes = Pair{String, Any}[
+        "type" => "IntervalDomain",
+        "coord_type" => string(nameof(typeof(domain.coord_min))),
+        "coord_min" => Geometry.component(domain.coord_min, 1),
+        "coord_max" => Geometry.component(domain.coord_max, 1),
+    ]
+    !isnothing(domain.boundary_names) && push!(
+        attributes,
+        "boundary_names" => [String(bname) for bname in domain.boundary_names],
     )
-    write_attribute(group, "coord_min", Geometry.component(domain.coord_min, 1))
-    write_attribute(group, "coord_max", Geometry.component(domain.coord_max, 1))
-    !isnothing(domain.boundary_names) && write_attribute(
-        group,
-        "boundary_names",
-        [String(bname) for bname in domain.boundary_names],
-    )
+    group!(writer, "domains/$name", attributes)
     return name
 end
 
@@ -235,9 +245,8 @@ function write_new!(
     domain::Domains.SphereDomain,
     name::AbstractString = defaultname(domain),
 )
-    group = create_group(writer.file, "domains/$name")
-    write_attribute(group, "type", "SphereDomain")
-    write_attribute(group, "radius", domain.radius)
+    attributes = ("type" => "SphereDomain", "radius" => domain.radius)
+    group!(writer, "domains/$name", attributes)
     return name
 end
 
@@ -251,31 +260,31 @@ function write_new!(
     mesh::Meshes.IntervalMesh,
     name::AbstractString = defaultname(mesh),
 )
-    domainname = write!(writer, mesh.domain)
-    group = create_group(writer.file, "meshes/$name")
-    write_attribute(group, "type", "IntervalMesh")
-    write_attribute(group, "domain", domainname)
-    write_attribute(group, "nelements", Meshes.nelements(mesh))
-    write_attribute(group, "reverse_mode", mesh.reverse_mode)
+    attributes = Pair{String, Any}[
+        "type" => "IntervalMesh",
+        "domain" => write!(writer, mesh.domain),
+        "nelements" => Meshes.nelements(mesh),
+        "reverse_mode" => mesh.reverse_mode,
+    ]
     if occursin("LinRange", string(typeof(mesh.faces)))
-        write_attribute(group, "faces_type", "Range")
+        push!(attributes, "faces_type" => "Range")
     else
-        write_attribute(group, "faces_type", "Array")
-        write_attribute(
-            group,
-            "faces",
-            [getfield(mesh.faces[i], 1) for i in 1:length(mesh.faces)],
+        push!(
+            attributes,
+            "faces_type" => "Array",
+            "faces" => [getfield(mesh.faces[i], 1) for i in 1:length(mesh.faces)],
         )
     end
     (; stretch) = mesh
-    write_attribute(group, "stretch_type", string(nameof(typeof(stretch))))
+    push!(attributes, "stretch_type" => string(nameof(typeof(stretch))))
     fns = fieldnames(typeof(stretch))
     if !isempty(fns)
         vals = map(fns) do fn
             getfield(stretch, fn)
         end
-        write_attribute(group, "stretch_params", [vals...])
+        push!(attributes, "stretch_params" => [vals...])
     end
+    group!(writer, "meshes/$name", attributes)
     return name
 end
 
@@ -284,12 +293,12 @@ function write_new!(
     mesh::Meshes.RectilinearMesh,
     name::AbstractString = defaultname(mesh),
 )
-    domainname1 = write!(writer, mesh.intervalmesh1)
-    domainname2 = write!(writer, mesh.intervalmesh2)
-    group = create_group(writer.file, "meshes/$name")
-    write_attribute(group, "type", "RectilinearMesh")
-    write_attribute(group, "intervalmesh1", domainname1)
-    write_attribute(group, "intervalmesh2", domainname2)
+    attributes = (
+        "type" => "RectilinearMesh",
+        "intervalmesh1" => write!(writer, mesh.intervalmesh1),
+        "intervalmesh2" => write!(writer, mesh.intervalmesh2),
+    )
+    group!(writer, "meshes/$name", attributes)
     return name
 end
 
@@ -298,16 +307,13 @@ function write_new!(
     mesh::Meshes.AbstractCubedSphere,
     name::AbstractString = defaultname(mesh),
 )
-    domainname = write!(writer, mesh.domain)
-    group = create_group(writer.file, "meshes/$name")
-    write_attribute(group, "type", string(nameof(typeof(mesh))))
-    write_attribute(group, "ne", Meshes.n_elements_per_panel_direction(mesh))
-    write_attribute(
-        group,
-        "localelementmap",
-        string(nameof(typeof(mesh.localelementmap))),
+    attributes = (
+        "type" => string(nameof(typeof(mesh))),
+        "ne" => Meshes.n_elements_per_panel_direction(mesh),
+        "localelementmap" => string(nameof(typeof(mesh.localelementmap))),
+        "domain" => write!(writer, mesh.domain),
     )
-    write_attribute(group, "domain", domainname)
+    group!(writer, "meshes/$name", attributes)
     return name
 end
 
@@ -320,10 +326,9 @@ function write_new!(
     topology::Topologies.IntervalTopology,
     name::AbstractString = defaultname(topology),
 )
-    meshname = write!(writer, topology.mesh)
-    group = create_group(writer.file, "topologies/$name")
-    write_attribute(group, "type", "IntervalTopology")
-    write_attribute(group, "mesh", meshname)
+    attributes =
+        ("type" => "IntervalTopology", "mesh" => write!(writer, topology.mesh))
+    group!(writer, "topologies/$name", attributes)
     return name
 end
 
@@ -334,9 +339,9 @@ function write_new!(
 )
     @assert writer.context == topology.context
 
-    group = create_group(writer.file, "topologies/$name")
-    write_attribute(group, "type", "Topology2D")
-    write_attribute(group, "mesh", write!(writer, topology.mesh))
+    attributes =
+        ("type" => "Topology2D", "mesh" => write!(writer, topology.mesh))
+    group = group!(writer, "topologies/$name", attributes)
     if !(topology.elemorder isa CartesianIndices)
         elemorder_matrix = reinterpret(reshape, Int, topology.elemorder)
         if writer.context isa ClimaComms.SingletonCommsContext
@@ -371,24 +376,15 @@ function write_new!(
     grid::Grids.SpectralElementGrid1D,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "SpectralElementGrid1D")
-    write_attribute(
-        group,
-        "quadrature_type",
-        string(nameof(typeof(Spaces.quadrature_style(grid)))),
+    quad = Spaces.quadrature_style(grid)
+    attributes = (
+        "type" => "SpectralElementGrid1D",
+        "quadrature_type" => string(nameof(typeof(quad))),
+        "quadrature_num_points" => Quadratures.degrees_of_freedom(quad),
+        "discretization" => grid.discretization isa Grids.DG ? "DG" : "CG",
+        "topology" => write!(writer, Spaces.topology(grid)),
     )
-    write_attribute(
-        group,
-        "quadrature_num_points",
-        Quadratures.degrees_of_freedom(Spaces.quadrature_style(grid)),
-    )
-    write_attribute(
-        group,
-        "discretization",
-        grid.discretization isa Grids.DG ? "DG" : "CG",
-    )
-    write_attribute(group, "topology", write!(writer, Spaces.topology(grid)))
+    group!(writer, "grids/$name", attributes)
     return name
 end
 
@@ -397,32 +393,22 @@ function write_new!(
     grid::Grids.SpectralElementGrid2D,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "SpectralElementGrid2D")
-    write_attribute(
-        group,
-        "quadrature_type",
-        string(nameof(typeof(Spaces.quadrature_style(grid)))),
-    )
-    write_attribute(
-        group,
-        "quadrature_num_points",
-        Quadratures.degrees_of_freedom(Spaces.quadrature_style(grid)),
-    )
-    write_attribute(group, "bubble", grid.enable_bubble ? "true" : "false")
-    write_attribute(
-        group,
-        "discretization",
-        grid.discretization isa Grids.DG ? "DG" : "CG",
-    )
-    write_attribute(group, "topology", write!(writer, Spaces.topology(grid)))
+    quad = Spaces.quadrature_style(grid)
+    attributes = Pair{String, Any}[
+        "type" => "SpectralElementGrid2D",
+        "quadrature_type" => string(nameof(typeof(quad))),
+        "quadrature_num_points" => Quadratures.degrees_of_freedom(quad),
+        "bubble" => grid.enable_bubble ? "true" : "false",
+        "discretization" => grid.discretization isa Grids.DG ? "DG" : "CG",
+        "topology" => write!(writer, Spaces.topology(grid)),
+    ]
     if !(grid.mask isa DataLayouts.NoMask)
-        write_attribute(
-            group,
-            "grid_mask",
-            write!(writer, grid.mask, Spaces.topology(grid)),
+        push!(
+            attributes,
+            "grid_mask" => write!(writer, grid.mask, Spaces.topology(grid)),
         )
     end
+    group!(writer, "grids/$name", attributes)
     return name
 end
 
@@ -431,9 +417,11 @@ function write_new!(
     grid::Grids.FiniteDifferenceGrid,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "FiniteDifferenceGrid")
-    write_attribute(group, "topology", write!(writer, Spaces.topology(grid)))
+    attributes = (
+        "type" => "FiniteDifferenceGrid",
+        "topology" => write!(writer, Spaces.topology(grid)),
+    )
+    group!(writer, "grids/$name", attributes)
     return name
 end
 
@@ -442,9 +430,9 @@ function write_new!(
     grid::Grids.MultiPointGrid,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "MultiPointGrid")
-    write_attribute(group, "radius", grid.global_geometry.radius)
+    attributes =
+        ("type" => "MultiPointGrid", "radius" => grid.global_geometry.radius)
+    group = group!(writer, "grids/$name", attributes)
     # 2×N matrix of (lat, long) coordinates, one column per point
     coords = Array(parent(grid.local_geometry.coordinates))
     write_dataset(group, "points", coords[1, 1, 1, :, :])
@@ -457,37 +445,33 @@ function write_new!(
     grid::Grids.ExtrudedFiniteDifferenceGrid,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "ExtrudedFiniteDifferenceGrid")
-    write_attribute(
-        group,
-        "horizontal_grid",
-        write!(writer, grid.horizontal_grid),
-    )
-    write_attribute(group, "vertical_grid", write!(writer, grid.vertical_grid))
+    attributes = Pair{String, Any}[
+        "type" => "ExtrudedFiniteDifferenceGrid",
+        "horizontal_grid" => write!(writer, grid.horizontal_grid),
+        "vertical_grid" => write!(writer, grid.vertical_grid),
+        "deep" => grid.global_geometry isa Geometry.DeepSphericalGlobalGeometry,
+    ]
     hypsography = grid.hypsography
+    surface_name = "_z_surface/$name"
     if hypsography isa Hypsography.LinearAdaption
-        write_attribute(group, "hypsography_type", "LinearAdaption")
-        write_attribute(
-            group,
-            "hypsography_surface",
-            write!(writer, hypsography.surface, "_z_surface/$name"), # Change to save "space.hyps"
+        push!(
+            attributes,
+            "hypsography_type" => "LinearAdaption",
+            "hypsography_surface" => surface_name,
         )
     elseif hypsography isa Hypsography.SLEVEAdaption
-        write_attribute(group, "hypsography_type", "SLEVEAdaption")
-        write_attribute(group, "hypsography_ηₕ", hypsography.ηₕ)
-        write_attribute(group, "hypsography_s", hypsography.s)
-        write_attribute(
-            group,
-            "hypsography_surface",
-            write!(writer, hypsography.surface, "_z_surface/$name"),
+        push!(
+            attributes,
+            "hypsography_type" => "SLEVEAdaption",
+            "hypsography_ηₕ" => hypsography.ηₕ,
+            "hypsography_s" => hypsography.s,
+            "hypsography_surface" => surface_name,
         )
     end
-    write_attribute(
-        group,
-        "deep",
-        grid.global_geometry isa Geometry.DeepSphericalGlobalGeometry,
-    )
+    group!(writer, "grids/$name", attributes)
+    if !(hypsography isa Grids.Flat)
+        write!(writer, hypsography.surface, surface_name)
+    end
     return name
 end
 
@@ -497,14 +481,16 @@ function write_new!(
     grid::Grids.LevelGrid,
     name::AbstractString = defaultname(grid),
 )
-    group = create_group(writer.file, "grids/$name")
-    write_attribute(group, "type", "LevelGrid")
-    write_attribute(group, "full_grid", write!(writer, grid.full_grid))
+    attributes = Pair{String, Any}[
+        "type" => "LevelGrid",
+        "full_grid" => write!(writer, grid.full_grid),
+    ]
     if grid.level isa PlusHalf
-        write_attribute(group, "level_half", grid.level - half)
+        push!(attributes, "level_half" => grid.level - half)
     else
-        write_attribute(group, "level", grid.level)
+        push!(attributes, "level" => grid.level)
     end
+    group!(writer, "grids/$name", attributes)
     return name
 end
 
@@ -543,65 +529,26 @@ function write!(writer::HDF5Writer, field::Fields.Field, name::AbstractString)
 end
 
 """
-    write!(
-        writer::HDF5Writer,
-        field::Fields.Field,
-        name::AbstractString,
-        space::Spaces.AbstractPointSpace,
-    )
-
-Write a `Field` on a `PointSpace` to the file of `writer`. The field data is
-stored as the dataset `fields/<name>` and the local geometry data of the space
-as the dataset `local_geometry_data/<name>`, since a `PointSpace` has no grid
-to reference.
-"""
-function write!(
-    writer::HDF5Writer,
-    field::Fields.Field,
-    name::AbstractString,
-    space::Spaces.AbstractPointSpace,
-)
-    array = parent(field)
-    lg_data = Grids.local_geometry_data(space)
-    lg_type = Grids.local_geometry_type(typeof(space))
-    lg_array = parent(lg_data)
-    dataset = create_dataset(
-        writer.file,
-        "fields/$name",
-        datatype(eltype(array)),
-        dataspace(size(array)),
-    )
-    dataset[:] = array
-    write_attribute(dataset, "type", "Field")
-    write_attribute(
-        dataset,
-        "data_layout",
-        layout_string(Fields.field_values(field)),
-    )
-    write_attribute(dataset, "field_eltype", string(eltype(field)))
-    local_geometry_dataset = create_dataset(
-        writer.file,
-        "local_geometry_data/$name",
-        datatype(eltype(lg_array)),
-        dataspace(size(lg_array)),
-    )
-    local_geometry_dataset[:] = lg_array
-    write_attribute(
-        local_geometry_dataset,
-        "local_geometry_type",
-        string(lg_type),
-    )
-end
-
-"""
+    dataset_access(writer::HDF5Writer, field::Fields.Field)
     dataset_access(writer::HDF5Writer, values::DataLayouts.DataLayout, topology)
 
 Return `(dims, localidx, transfer)`, which describes how this process accesses
-the dataset holding `values` on `topology` in the file of `writer`.
+the dataset holding `field`, or `values` on `topology`, in the file of `writer`.
 
 `dims` is the size of the dataset, `localidx` indexes the part that this process
 reads or writes, and `transfer` holds the HDF5 transfer properties.
 """
+function dataset_access(writer::HDF5Writer, field::Fields.Field)
+    space = axes(field)
+    # topology is only queried under MPI: point spaces have no grid, and
+    # multi-point and multi-column spaces have no topology and are
+    # single-process only
+    topology =
+        writer.context isa ClimaComms.SingletonCommsContext ||
+        space isa Spaces.AbstractPointSpace ? nothing : Spaces.topology(space)
+    return dataset_access(writer, Fields.field_values(field), topology)
+end
+
 function dataset_access(
     writer::HDF5Writer,
     values::DataLayouts.DataLayout,
@@ -668,7 +615,8 @@ The grid of `space` is written first with [`write!`](@ref), and its name is
 stored in the `grid` attribute of the dataset, together with the data layout,
 element type, and staggering of the field. With a distributed `writer` context
 on a `Topology2D`, each rank writes its own elements with a collective MPI
-write.
+write. A `PointSpace` has no grid to reference, so its local geometry data is
+stored as the dataset `local_geometry_data/<name>` instead.
 """
 function write!(
     writer::HDF5Writer,
@@ -676,59 +624,74 @@ function write!(
     name::AbstractString,
     space::Spaces.AbstractSpace,
 )
-    values = Fields.field_values(field)
+    attributes = field_attributes(writer, field, "Field")
+    dims, localidx, transfer = dataset_access(writer, field)
     array = parent(field)
-    nd = ndims(array)
-
-    staggering = Spaces.staggering(space)
-    grid = Spaces.grid(space)
-    grid_name = write!(writer, grid)
-
-    # topology is only queried on the distributed path: multi-point and multi-column spaces
-    # have no topology and are single-process only
-    if !(writer.context isa ClimaComms.SingletonCommsContext) &&
-       Spaces.topology(space) isa Topologies.Topology2D
-        topology = Spaces.topology(space)
-        nelems = Topologies.nelems(topology)
-        f_dim = DataLayouts.f_dim(values)
-        h_dim = isnothing(f_dim) || f_dim == 5 ? 4 : 5
-        dims = ntuple(d -> d == h_dim ? nelems : size(array, d), nd)
-        localidx = ntuple(d -> d == h_dim ? topology.local_elem_gidx : (:), nd)
-        dataset = create_dataset(
-            writer.file,
-            "fields/$name",
-            datatype(eltype(array)),
-            dataspace(dims);
-            dxpl_mpio = :collective,
-        )
-    else
-        dims = size(array)
-        localidx = ntuple(d -> (:), nd)
-        dataset = create_dataset(
-            writer.file,
-            "fields/$name",
-            datatype(eltype(array)),
-            dataspace(dims),
-        )
-    end
+    dataset = create_dataset(
+        writer.file,
+        "fields/$name",
+        datatype(eltype(array)),
+        dataspace(dims);
+        transfer...,
+    )
     dataset[localidx...] = array
-    write_attribute(dataset, "type", "Field")
+    for (key, value) in attributes
+        write_attribute(dataset, key, value)
+    end
+    space isa Spaces.AbstractPointSpace &&
+        write_local_geometry!(writer, name, space)
+    return name
+end
+
+"""
+    field_attributes(writer::HDF5Writer, field::Fields.Field, type::AbstractString)
+
+Return the attributes of the dataset of `field`, whose type is `type`, as
+`name => value` pairs. The grid of `field` is written with [`write!`](@ref) if
+needed.
+"""
+function field_attributes(
+    writer::HDF5Writer,
+    field::Fields.Field,
+    type::AbstractString,
+)
+    space = axes(field)
+    attributes = Pair{String, Any}[
+        "type" => type,
+        "data_layout" => layout_string(Fields.field_values(field)),
+        "field_eltype" => string(eltype(field)),
+    ]
+    space isa Spaces.AbstractPointSpace && return attributes
+    push!(attributes, "grid" => write!(writer, Spaces.grid(space)))
+    staggering = Spaces.staggering(space)
+    isnothing(staggering) || push!(
+        attributes,
+        "staggering" => string(nameof(typeof(staggering))),
+    )
+    return attributes
+end
+
+"""
+    write_local_geometry!(writer::HDF5Writer, name::AbstractString, space)
+
+Write the local geometry data of the point space `space` as the dataset
+`local_geometry_data/<name>`, which [`read_field`](@ref) reads to rebuild the
+space of the field `name`.
+"""
+function write_local_geometry!(writer::HDF5Writer, name::AbstractString, space)
+    lg_array = parent(Spaces.local_geometry_data(space))
+    dataset = create_dataset(
+        writer.file,
+        "local_geometry_data/$name",
+        datatype(eltype(lg_array)),
+        dataspace(size(lg_array)),
+    )
+    dataset[:] = lg_array
     write_attribute(
         dataset,
-        "data_layout",
-        layout_string(Fields.field_values(field)),
+        "local_geometry_type",
+        string(Grids.local_geometry_type(typeof(space))),
     )
-    write_attribute(dataset, "field_eltype", string(eltype(field)))
-    write_attribute(dataset, "grid", grid_name)
-    if !isnothing(staggering)
-        write_attribute(
-            dataset,
-            "staggering",
-            string(nameof(typeof(staggering))),
-        )
-    end
-
-    return name
 end
 
 function write!(
