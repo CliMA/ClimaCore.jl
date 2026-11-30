@@ -94,7 +94,11 @@ function HDF5Writer(
     context::ClimaComms.AbstractCommsContext;
     overwrite::Bool = true,
 )
-    mode = overwrite ? "w" : "cw"
+    # The root decides, since MPI ranks that disagree on creating the file hang.
+    # See
+    # https://github.com/JuliaIO/HDF5.jl/blob/9e003dc6df12b5b97722634e7b4798a69f94bc94/src/file.jl#L41-L58
+    append = !overwrite && ClimaComms.bcast(context, isfile(filename))
+    mode = append ? "r+" : "w"
 
     if context isa ClimaComms.SingletonCommsContext
         file = h5open(filename, mode)

@@ -4,6 +4,9 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
+  no longer hangs when the processes disagree on whether the file exists.
+
 v1.1.0
 -------
 
