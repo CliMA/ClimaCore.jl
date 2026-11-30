@@ -4,6 +4,19 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
+  take a `maxwaves` keyword, which caps the waves of blocks of the kernel of a
+  loop on GPUs, as `maxregs` caps its registers per thread.
+- ![][badge-🚀performance] GPU kernels launch up to 16 waves of blocks by
+  default instead of 1 (`CLIMA_CUDA_MAX_WAVES` sets another number), which
+  balances the loads of blocks whose slices take different times. Pointwise
+  loops that only call functions of Base, Core, and ClimaCore keep one wave.
+- ![][badge-🚀performance] On GPUs, a loop over slices that 96 threads cover in
+  as many rounds as 128 threads (e.g., slices of 65 to 96 or 129 to 192 points,
+  such as columns of 80 cell faces) gives each slice a sub-block of 96 threads
+  instead of 128, so that fewer warps of a block are idle and more blocks fit on
+  each multiprocessor.
+
 v1.0.10
 -------
 

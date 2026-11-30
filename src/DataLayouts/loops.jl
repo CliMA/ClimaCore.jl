@@ -150,10 +150,12 @@ fits_slice_loop(scope, op, f, mask, args...) = true
     serial = Val(false),
     shmem = Val(:auto),
     maxregs = Val(:auto),
+    maxwaves = Val(:auto),
 )
     validate_shmem_level(shmem)
     validate_register_cap(maxregs)
-    return (mask, enumerate, serial, shmem, maxregs)
+    validate_wave_cap(maxwaves)
+    return (mask, enumerate, serial, shmem, maxregs, maxwaves)
 end
 
 # The named levels of shared memory, whose bytes per thread the device sets (see
@@ -185,6 +187,16 @@ function invalid_register_cap_string(cap)
             got $(repr(cap))"
 end
 
+# Every wave cap that foreach_slice accepts (see maxwaves), checked like the shmem level.
+@inline validate_wave_cap(maxwaves::Val{W}) where {W} =
+    (W isa Integer && W > 0) || W === :auto ? nothing :
+    throw(ArgumentError(invalid_wave_cap_string(maxwaves)))
+validate_wave_cap(maxwaves) = throw(ArgumentError(invalid_wave_cap_string(maxwaves)))
+function invalid_wave_cap_string(maxwaves)
+    return "maxwaves must be Val(:auto) or Val(n) for at most n waves of blocks, \
+            got $(repr(maxwaves))"
+end
+
 """
     with_shared_memory(scope, level)
 
@@ -202,6 +214,15 @@ register cap `cap` (see `maxregs` in [`foreach_slice`](@ref)), or `scope` itself
 is `nothing` or the scope has no register cap (as on CPUs).
 """
 with_register_cap(scope, _) = scope
+
+"""
+    with_wave_cap(scope, maxwaves)
+
+Return a [`DataScope`](@ref) like `scope` whose slice loops launch their kernels with at
+most `maxwaves` waves of blocks (see `maxwaves` in [`foreach_slice`](@ref)), or `scope`
+itself when `maxwaves` is `nothing` or the scope launches no kernels (as on CPUs).
+"""
+with_wave_cap(scope, _) = scope
 
 """
     required_shared_memory(f, slices...)
@@ -237,8 +258,8 @@ slice_parameter(f::F, slices...) where {F} = nothing
 with_slice_parameter(f::F, _) where {F} = f
 
 """
-    foreach_slice(op, f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto))
-    foreach_slice(scope, op, f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto))
+    foreach_slice(op, f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto), maxwaves = Val(:auto))
+    foreach_slice(scope, op, f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto), maxwaves = Val(:auto))
 
 Apply `f` to slices of every [`DataLayout`](@ref) or similarly indexable argument,
 as a generalization of `eachslice`/`mapslices`. The slice operator `op` can be any
@@ -333,11 +354,27 @@ Values that do not fit under the cap are spilled to local memory, so a cap suits
 bodies and not others: a fused body of several finite difference statements over columns
 can run faster under a cap that keeps more of its blocks resident, while a pointwise
 expression that needs many registers runs slower under any cap. The cap is ignored on CPUs.
+
+On GPUs, `maxwaves` caps the waves of blocks that the kernel of a loop is launched with,
+each wave filling every multiprocessor at the occupancy of the kernel. A launch takes
+fewer waves when they are enough for one slice per sub-block, and otherwise the threads
+of each block take several slices. This keyword is experimental, and may change in future:
+
+  - `Val(:auto)` (the default): 16 waves, unless the `CLIMA_CUDA_MAX_WAVES` environment
+    variable sets another number, or one wave for a pointwise loop that only calls
+    functions of Base, Core, and ClimaCore (as in a broadcast of arithmetic over fields),
+    since its points take about the same time.
+  - `Val(n)`: `n` waves.
+
+More waves balance the loads of blocks whose slices take different times (as in a loop
+body with branches that depend on the data), since the multiprocessors take new blocks as
+their blocks finish, at the cost of scheduling more blocks; a loop whose blocks each take
+little time can run faster with fewer waves. The cap is ignored on CPUs.
 """
 @inline function foreach_slice(op::O, f::F, args...; kwargs...) where {O, F}
-    (mask, enumerate, serial, shmem, maxregs) = slice_loop_flags(; kwargs...)
+    (mask, enumerate, serial, shmem, maxregs, maxwaves) = slice_loop_flags(; kwargs...)
     return foreach_slice_with_options(
-        shmem, maxregs, op, f, mask, enumerate, serial, args...,
+        shmem, maxregs, maxwaves, op, f, mask, enumerate, serial, args...,
     )
 end
 
@@ -349,11 +386,14 @@ end
     serial,
     args...,
 ) where {O, F} =
-    foreach_slice_with_options(nothing, nothing, op, f, mask, enumerate, serial, args...)
+    foreach_slice_with_options(
+        nothing, nothing, nothing, op, f, mask, enumerate, serial, args...,
+    )
 
 @inline @noconsts function foreach_slice_with_options(
     shmem,
     maxregs,
+    maxwaves,
     op::O,
     f::F,
     mask,
@@ -369,7 +409,11 @@ end
     data_scope =
         isone(length(indexables)) ? DataScope(indexables[1]) :
         unrolled_mapreduce(DataScope, DataScope, indexables)
-    scope = with_register_cap(with_shared_memory(data_scope, shmem), maxregs)
+    scope =
+        with_wave_cap(
+            with_register_cap(with_shared_memory(data_scope, shmem), maxregs),
+            maxwaves,
+        )
     # Go straight onto the loop barrier for scopes without setup: every
     # forwarding layer adds a method instance per loop, inferred with the whole
     # loop inlined into it.
@@ -406,15 +450,16 @@ for (name, op, ref) in (
     # loop inlined into it, whether or not it is @inline.
     @eval begin
         """
-            $($name)(f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto))
+            $($name)(f, args...; mask = NoMask(), enumerate = Val(false), serial = Val(false), shmem = Val(:auto), maxregs = Val(:auto), maxwaves = Val(:auto))
 
-        Run [`foreach_slice`](@ref) with $($ref) as the slice operator. The `shmem` and
-        `maxregs` keywords are experimental, and may change in future.
+        Run [`foreach_slice`](@ref) with $($ref) as the slice operator. The `shmem`,
+        `maxregs`, and `maxwaves` keywords are experimental, and may change in future.
         """
         @inline @noconsts function $name(f::F, args...; kwargs...) where {F}
-            (mask, enumerate, serial, shmem, maxregs) = slice_loop_flags(; kwargs...)
+            (mask, enumerate, serial, shmem, maxregs, maxwaves) =
+                slice_loop_flags(; kwargs...)
             return foreach_slice_with_options(
-                shmem, maxregs, $op, f, mask, enumerate, serial, args...,
+                shmem, maxregs, maxwaves, $op, f, mask, enumerate, serial, args...,
             )
         end
     end
@@ -475,8 +520,11 @@ end
 @inline function foreach_slice(
     scope::DataScope, op::O, f::F, args...; kwargs...,
 ) where {O, F}
-    (mask, enumerate, serial, shmem, maxregs) = slice_loop_flags(; kwargs...)
-    scope = with_register_cap(with_shared_memory(scope, shmem), maxregs)
+    (mask, enumerate, serial, shmem, maxregs, maxwaves) = slice_loop_flags(; kwargs...)
+    scope = with_wave_cap(
+        with_register_cap(with_shared_memory(scope, shmem), maxregs),
+        maxwaves,
+    )
     return _foreach_slice(scope, op, f, mask, enumerate, serial, args...)
 end
 

@@ -514,15 +514,15 @@ end
                 TU.CenterExtrudedFiniteDifferenceSpace(FT; context, zelem = 150, helem = 2)
             test_column_reduce_and_accumulate_deep!(deep_space)
             test_column_accumulate_large_values!(deep_space)
-            # Columns within a warp and longer than a warp on GPUs.
-            for zelem in (10, 63)
+            # Columns within a warp, longer than a warp, and three warps long on GPUs.
+            for zelem in (10, 63, 79)
                 test_levels_of_column_temporaries!(
                     TU.CenterExtrudedFiniteDifferenceSpace(FT; context, zelem, helem = 2),
                 )
             end
-            # Columns within a warp, longer than a warp, and with several levels per thread
-            # on GPUs.
-            for zelem in (10, 63, 150)
+            # Columns within a warp, longer than a warp, three warps long, and with several
+            # levels per thread on GPUs.
+            for zelem in (10, 63, 79, 150)
                 test_column_reduce_and_accumulate_of_temporaries!(
                     TU.CenterExtrudedFiniteDifferenceSpace(FT; context, zelem, helem = 2),
                 )

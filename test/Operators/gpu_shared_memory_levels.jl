@@ -563,3 +563,34 @@ end
         heavy_body!, GPU.o, GPU.x, GPU.y; maxregs = Val(:device),
     )
 end
+
+@testset "wave caps of foreach_slice" begin
+    # 16 waves by default, unless CLIMA_CUDA_MAX_WAVES sets another number.
+    haskey(ENV, "CLIMA_CUDA_MAX_WAVES") || @test CUDA_EXT.MAX_WAVES[] == 16
+    @test CUDA_EXT.launch_waves(Val(:auto)) == CUDA_EXT.MAX_WAVES[]
+    @test CUDA_EXT.launch_waves(Val(3)) == 3
+
+    # A pointwise loop that only calls functions of Base, Core, and ClimaCore takes one
+    # wave, and other loops take the default cap.
+    library_bc = Base.Broadcast.broadcasted(+, [1.0], [2.0])
+    external_bc = Base.Broadcast.broadcasted(x -> 2x, [1.0])
+    @test CUDA_EXT.launch_waves(Val(:auto), view, identity, (library_bc,)) == 1
+    @test CUDA_EXT.launch_waves(Val(:auto), view, identity, (external_bc,)) ==
+          CUDA_EXT.MAX_WAVES[]
+    @test CUDA_EXT.launch_waves(Val(:auto), view, Base.Fix1(heavy_body!, 1), ()) ==
+          CUDA_EXT.MAX_WAVES[]
+    @test CUDA_EXT.launch_waves(Val(:auto), DataLayouts.column, identity, (library_bc,)) ==
+          CUDA_EXT.MAX_WAVES[]
+    @test CUDA_EXT.launch_waves(Val(3), view, identity, (library_bc,)) == 3
+
+    # Every cap gives the values of the default launch, and each cap is a launch
+    # configuration of its own.
+    DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y)
+    reference = Array(parent(GPU.o))
+    for waves in (1, 2)
+        empty!(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE)
+        DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y; maxwaves = Val(waves))
+        @test isequal(Array(parent(GPU.o)), reference)
+        @test any(key -> key[3] == waves, keys(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE))
+    end
+end

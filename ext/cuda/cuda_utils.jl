@@ -342,11 +342,12 @@ as possible. While `CUDA.launch_configuration` and its underlying C function
 
 In each case, `max_waves` can be specified to control how many waves of blocks
 are scheduled. Kernels with uneven load distributions (e.g., due to conditional
-branches or nonuniform memory accesses) may require multiple waves to prevent
-some multiprocessors from idling while others are still active. However, block
-scheduling also adds measurable latency, so the number of waves should not be
-increased unless load redistribution is necessary. By default, `max_waves` is
-set to 1, but the `CLIMA_CUDA_MAX_WAVES` environment variable overrides this.
+branches or nonuniform memory accesses) need multiple waves to prevent some
+multiprocessors from idling while others are still active, since multiprocessors
+take new blocks as their blocks finish. Block scheduling also adds latency, so a
+kernel whose blocks each take little time can run faster with fewer waves. By
+default, `max_waves` is 16, but the `CLIMA_CUDA_MAX_WAVES` environment variable
+overrides this.
 
 A `granularity` may also be specified, in which case only block sizes that are
 whole multiples of it are considered. This defaults to the warp size, which is
@@ -479,7 +480,8 @@ end
 const NAME_KERNELS_FROM_STACK_TRACE = Ref{Bool}(false)
 const COLLECT_KERNEL_STATS =
     _getenv_bool("CLIMA_COLLECT_KERNEL_STATS"; default = false)
-const MAX_WAVES = Ref{Int}(1)
+const DEFAULT_MAX_WAVES = 16
+const MAX_WAVES = Ref{Int}(DEFAULT_MAX_WAVES)
 const DSS_MAX_THREADS = Ref{Int}(256)
 
 # Always reload when module is imported so precompilation doesn't make it "stick"
@@ -487,7 +489,7 @@ function __init__()
     NAME_KERNELS_FROM_STACK_TRACE[] = _getenv_bool(
         "CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE"; default = false,
     )
-    MAX_WAVES[] = _getenv_int("CLIMA_CUDA_MAX_WAVES", 1)
+    MAX_WAVES[] = _getenv_int("CLIMA_CUDA_MAX_WAVES", DEFAULT_MAX_WAVES)
     # 1024 is CUDA's threads-per-block limit; this cap feeds block sizes
     # directly, so a larger value would fail at the first kernel launch.
     DSS_MAX_THREADS[] = _getenv_int("CLIMA_DSS_MAX_THREADS", 256; max = 1024)
