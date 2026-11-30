@@ -10,6 +10,9 @@ main
   can be read back.
 - ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
   that of the space can be read back.
+- ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
+  fields to an existing file: the grids already in it are reused when they
+  match, and otherwise writing throws an error.
 
 v1.1.0
 -------

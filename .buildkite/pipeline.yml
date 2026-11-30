@@ -616,8 +616,10 @@ steps:
 
       - label: "Unit: Parallel HDF5 IO tests"
         key: "cpu_parallel_hdf5"
-        command: "srun julia --color=yes --check-bounds=yes --project=.buildkite test/InputOutput/unit_hybrid3dcubedsphere.jl"
-        timeout_in_minutes: 5
+        command:
+          - "srun julia --color=yes --check-bounds=yes --project=.buildkite test/InputOutput/unit_hybrid3dcubedsphere.jl"
+          - "srun julia --color=yes --check-bounds=yes --project=.buildkite test/InputOutput/unit_append.jl"
+        timeout_in_minutes: 10
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         retry:
