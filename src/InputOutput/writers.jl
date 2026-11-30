@@ -594,6 +594,32 @@ function write!(
 end
 
 """
+    dataset_access(writer::HDF5Writer, values::DataLayouts.DataLayout, topology)
+
+Return `(dims, localidx, transfer)`, which describes how this process accesses
+the dataset holding `values` on `topology` in the file of `writer`.
+
+`dims` is the size of the dataset, `localidx` indexes the part that this process
+reads or writes, and `transfer` holds the HDF5 transfer properties.
+"""
+function dataset_access(
+    writer::HDF5Writer,
+    values::DataLayouts.DataLayout,
+    topology,
+)
+    array = parent(values)
+    nd = ndims(array)
+    if writer.context isa ClimaComms.SingletonCommsContext ||
+       !(topology isa Topologies.Topology2D)
+        return size(array), ntuple(_ -> (:), nd), (;)
+    end
+    h_dim = parent_h_dim(values)
+    dims = ntuple(d -> d == h_dim ? Topologies.nelems(topology) : size(array, d), nd)
+    localidx = ntuple(d -> d == h_dim ? topology.local_elem_gidx : (:), nd)
+    return dims, localidx, (; dxpl_mpio = :collective)
+end
+
+"""
     write!(
         writer::HDF5Writer,
         group,
@@ -602,11 +628,9 @@ end
         topology::Topologies.AbstractTopology,
     )
 
-Write the `DataLayout` `values` as the dataset `name` in the HDF5 `group`.
-`topology` is the horizontal topology the data is laid out on; for a
-`Topology2D` with a distributed `writer` context, each rank writes its own
-elements with `_write_mpi!`, otherwise the whole array is written with
-`_write!`. Used for grid masks.
+Write the `DataLayout` `values` on `topology` as the dataset `name` in the HDF5
+`group`, with its layout and element type as attributes, and return `name`.
+Used for grid masks.
 """
 function write!(
     writer::HDF5Writer,
@@ -615,69 +639,16 @@ function write!(
     name::AbstractString,
     topology::Topologies.AbstractTopology,
 )
-    if topology isa Topologies.Topology2D &&
-       !(writer.context isa ClimaComms.SingletonCommsContext)
-        nelems = Topologies.nelems(topology)
-        (; local_elem_gidx) = topology
-        _write_mpi!(group, values, name; nelems, local_elem_gidx)
-    else
-        _write!(group, values, name)
-    end
-end
-
-function write_plain_array!(group, array::AbstractArray, name::AbstractString)
-    array_cpu = array isa Array ? array : Array(array)
-    nd = ndims(array_cpu)
-    dims = size(array_cpu)
-    localidx = ntuple(d -> (:), nd)
-    dataset =
-        create_dataset(group, name, datatype(eltype(array_cpu)), dataspace(dims))
-    dataset[localidx...] = array_cpu
-    return dataset
-end
-
-"""
-    _write_mpi!(group, values::DataLayouts.DataLayout, name; nelems, local_elem_gidx)
-
-Write the distributed `DataLayout` `values` as the dataset `data/<name>` in the
-HDF5 `group` with a collective MPI write. The dataset holds all `nelems` global
-elements along the `H` axis; this rank writes the elements at the global
-indices `local_elem_gidx`. Return `name`.
-"""
-function _write_mpi!(
-    group,
-    values::DataLayouts.DataLayout,
-    name::AbstractString;
-    nelems,
-    local_elem_gidx,
-)
-    h_dim = parent_h_dim(values)
+    dims, localidx, transfer = dataset_access(writer, values, topology)
     array = parent(values)
-    nd = ndims(array)
-    dims = ntuple(d -> d == h_dim ? nelems : size(array, d), nd)
-    localidx = ntuple(d -> d == h_dim ? local_elem_gidx : (:), nd)
     dataset = create_dataset(
         group,
-        "data/$name",
+        name,
         datatype(eltype(array)),
         dataspace(dims);
-        dxpl_mpio = :collective,
+        transfer...,
     )
     dataset[localidx...] = array
-    write_attribute(dataset, "data_layout", layout_string(values))
-    write_attribute(dataset, "data_eltype", string(eltype(values)))
-    return name
-end
-
-"""
-    _write!(group, values::DataLayouts.DataLayout, name::AbstractString)
-
-Write the whole parent array of `values` as the dataset `name` in the HDF5
-`group`, for data that is not distributed. Return `name`.
-"""
-function _write!(group, values::DataLayouts.DataLayout, name::AbstractString;)
-    array = parent(values)
-    dataset = write_plain_array!(group, array, name)
     write_attribute(dataset, "type", layout_string(values))
     write_attribute(dataset, "data_eltype", string(eltype(values)))
     return name
