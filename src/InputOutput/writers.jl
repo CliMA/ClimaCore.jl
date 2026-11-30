@@ -43,7 +43,10 @@ grids it has written, so each is stored once per file.
 # Keyword Arguments
 
   - `overwrite = true`: Replace an existing file. With `overwrite = false`, an
-    existing file is opened for appending, and a missing file is created.
+    existing file is opened for appending, and a missing file is created. The
+    domains, meshes, topologies, and grids already in an appended file are
+    reused when they match the ones being written, and a mismatch throws an
+    error.
 
 The `do`-block form passes the writer to the function and closes the file when
 the function returns. Both forms require `context`.
@@ -159,6 +162,12 @@ spectral-element grids that differ only in a constructor flag, both named
 get a `_2`, `_3`, ... suffix. References between objects use the returned name.
 `Field`s and `FieldVector`s are written with the three-argument method below,
 are not cached, and require an explicit `name`.
+
+When the name of an object is already in the file, e.g. in a file reopened with
+`overwrite = false`, the stored object is reused if it matches `obj`, and an
+error is thrown otherwise. Since names are given in the order of writes,
+reopening a file reuses its objects when they are written in the same order as
+before.
 """
 function write!(writer::HDF5Writer, obj, name = defaultname(obj))
     get!(writer.cache, obj) do
@@ -178,13 +187,77 @@ end
     group!(writer::HDF5Writer, path::AbstractString, attributes)
 
 Create the group `path` with `attributes`, `name => value` pairs, and return it.
+
+If the group is already in the file, check its attributes and return `nothing`.
 """
 function group!(writer::HDF5Writer, path::AbstractString, attributes)
+    if haskey(writer.file, path)
+        check_attributes(writer, path, attributes)
+        return nothing
+    end
     group = create_group(writer.file, path)
     for (key, value) in attributes
         write_attribute(group, key, value)
     end
     return group
+end
+
+"""
+    check_attributes(writer::HDF5Writer, path::AbstractString, attributes)
+
+Check that the object `path` has exactly `attributes`, `name => value` pairs,
+with the same types.
+"""
+function check_attributes(writer::HDF5Writer, path::AbstractString, attributes)
+    obj = writer.file[path]
+    stored = Dict(attrs(obj))
+    close(obj)
+    expected = Dict{String, Any}(attributes)
+    same(key) =
+        haskey(stored, key) &&
+        haskey(expected, key) &&
+        typeof(stored[key]) == typeof(expected[key]) &&
+        isequal(stored[key], expected[key])
+    describe(dict, key) =
+        haskey(dict, key) ? "$(dict[key]) ($(typeof(dict[key])))" : "absent"
+    mismatch(key) =
+        "\n  $key: $(describe(stored, key)) in the file, " *
+        "$(describe(expected, key)) in the object"
+    mismatched = filter(!same, sort!(collect(union(keys(stored), keys(expected)))))
+    isempty(mismatched) || error(
+        "$path in $(writer.file.filename) does not match the object being written:",
+        map(mismatch, mismatched)...,
+    )
+end
+
+"""
+    check_dataset(writer::HDF5Writer, path::AbstractString, data)
+
+Check that the dataset `path` holds `data`, or is missing if `data` is `nothing`.
+"""
+function check_dataset(writer::HDF5Writer, path::AbstractString, data)
+    stored = haskey(writer.file, path) ? read(writer.file, path) : nothing
+    stored == data || error(
+        "$path in $(writer.file.filename) does not match the object being written",
+    )
+end
+
+"""
+    check_data(writer::HDF5Writer, path::AbstractString, data, access)
+
+Check that the dataset `path` holds the `Field` or `DataLayout` `data`, whose
+`dataset_access` is `access`. The size of the dataset is checked first, and then
+each MPI process compares its elements.
+"""
+function check_data(writer::HDF5Writer, path::AbstractString, data, access)
+    dims, localidx, transfer = access
+    dataset = open_dataset(writer.file, path; transfer...)
+    # all processes take the same branches, so none is left waiting in a collective call
+    differs = size(dataset) != dims || dataset[localidx...] != Array(parent(data))
+    close(dataset)
+    ClimaComms.allreduce(writer.context, Int(differs), +) == 0 || error(
+        "$path in $(writer.file.filename) does not match the object being written",
+    )
 end
 
 # Domains
@@ -217,7 +290,8 @@ return `name`. Methods exist for `Domains.IntervalDomain`,
 `Grids.LevelGrid`. Each method creates a group under `domains/`, `meshes/`,
 `topologies/`, or `grids/`, stores the object's parameters as attributes, and
 writes the objects it depends on (e.g. the mesh of a topology) with
-[`write!`](@ref), storing their names as attributes.
+[`write!`](@ref), storing their names as attributes. If the group is already in
+the file, it is checked against `obj` instead.
 
 Called from [`write!`](@ref), which supplies a unique `name`.
 """
@@ -342,8 +416,13 @@ function write_new!(
     attributes =
         ("type" => "Topology2D", "mesh" => write!(writer, topology.mesh))
     group = group!(writer, "topologies/$name", attributes)
-    if !(topology.elemorder isa CartesianIndices)
-        elemorder_matrix = reinterpret(reshape, Int, topology.elemorder)
+    elemorder_matrix =
+        topology.elemorder isa CartesianIndices ? nothing :
+        reinterpret(reshape, Int, topology.elemorder)
+    if isnothing(group)
+        # the element order is global, so every rank checks all of it
+        check_dataset(writer, "topologies/$name/elemorder", elemorder_matrix)
+    elseif !isnothing(elemorder_matrix)
         if writer.context isa ClimaComms.SingletonCommsContext
             write_dataset(group, "elemorder", elemorder_matrix)
         else
@@ -434,8 +513,12 @@ function write_new!(
         ("type" => "MultiPointGrid", "radius" => grid.global_geometry.radius)
     group = group!(writer, "grids/$name", attributes)
     # 2×N matrix of (lat, long) coordinates, one column per point
-    coords = Array(parent(grid.local_geometry.coordinates))
-    write_dataset(group, "points", coords[1, 1, 1, :, :])
+    points = Array(parent(grid.local_geometry.coordinates))[1, 1, 1, :, :]
+    if isnothing(group)
+        check_dataset(writer, "grids/$name/points", points)
+    else
+        write_dataset(group, "points", points)
+    end
     return name
 end
 
@@ -468,9 +551,15 @@ function write_new!(
             "hypsography_surface" => surface_name,
         )
     end
-    group!(writer, "grids/$name", attributes)
+    group = group!(writer, "grids/$name", attributes)
     if !(hypsography isa Grids.Flat)
-        write!(writer, hypsography.surface, surface_name)
+        (; surface) = hypsography
+        if isnothing(group)
+            access = dataset_access(writer, surface)
+            check_data(writer, "fields/$surface_name", surface, access)
+        else
+            write!(writer, surface, surface_name)
+        end
     end
     return name
 end
@@ -502,8 +591,14 @@ function write!(
 )
     get!(writer.cache, mask) do
         uname = unique_name!(writer, name)
-        group = create_group(writer.file, "grid_mask/$uname")
-        write!(writer, group, mask.is_active, "is_active", topology)
+        group = group!(writer, "grid_mask/$uname", ())
+        if isnothing(group)
+            access = dataset_access(writer, mask.is_active, topology)
+            path = "grid_mask/$uname/is_active"
+            check_data(writer, path, mask.is_active, access)
+        else
+            write!(writer, group, mask.is_active, "is_active", topology)
+        end
         uname
     end
 end
