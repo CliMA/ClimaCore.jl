@@ -665,17 +665,35 @@ function read_space_new(reader, name)
 end
 
 """
-    read_field(reader, name)
+    read_field(reader, name; index)
 
 Read the `Field` or `FieldVector` named `name` from `reader`. Fields are not cached, so
 reading the same field multiple times creates distinct objects. The components of a
 `FieldVector` are addressed by their slash path, e.g. `"Y/c"`.
+
+The fields of an indexed field, written with [`write!`](@ref) and `index`, are read one at a
+time with `index`, which must be in `1:nindices(reader, name)`. Indexing `FieldVector` is
+not supported.
 """
-function read_field(reader::HDF5Reader, name::AbstractString)
+function read_field(
+    reader::HDF5Reader,
+    name::AbstractString;
+    index::Union{Integer, Nothing} = nothing,
+)
     key = "fields/$name"
     obj = get_key(reader.file, key)
     type = attrs(obj)["type"]
-    if type == "Field"
+    if type == "IndexedField"
+        n = nindices(reader, name)
+        isnothing(index) && error(
+            "$key is an indexed field with $n indices; read one of them with ",
+            "`read_field(reader, name; index)`",
+        )
+        1 <= index <= n || error("$key has no index $index; its indices are 1:$n")
+    elseif !isnothing(index)
+        error("$key is not an indexed field, so it is read without `index`")
+    end
+    if type in ("Field", "IndexedField")
         if haskey(attrs(obj), "grid")
             grid = read_grid(reader, attrs(obj)["grid"])
             staggering = get(attrs(obj), "staggering", nothing)
@@ -709,15 +727,17 @@ function read_field(reader::HDF5Reader, name::AbstractString)
             ArrayType = ClimaComms.array_type(topology)
         end
         data_layout = attrs(obj)["data_layout"]
+        # an indexed field is read at `index` of its last dimension
+        position = isnothing(index) ? () : (Int(index),)
+        nd = ndims(obj) - length(position)
         if topology isa Topologies.Topology2D
             h_dim = _scan_h_dim(data_layout)
-            nd = ndims(obj)
             localidx =
                 ntuple(d -> d == h_dim ? topology.local_elem_gidx : (:), nd)
-            data = ArrayType(obj[localidx...])
         else
-            data = ArrayType(read(obj))
+            localidx = ntuple(_ -> (:), nd)
         end
+        data = ArrayType(obj[localidx..., position...])
         # The `value_type` attribute is deprecated. here we maintain backwards compatibility
         ElType = read_type(
             haskey(attrs(obj), "field_eltype") ?
@@ -735,6 +755,24 @@ function read_field(reader::HDF5Reader, name::AbstractString)
     else
         error("Unsupported type $type")
     end
+end
+
+"""
+    nindices(reader_or_writer, name::AbstractString)
+
+Return the number of fields stored in the indexed field `name` of the file of an
+[`HDF5Reader`](@ref) or [`HDF5Writer`](@ref), or `0` if the file has no field `name`.
+Indexed fields are written with [`write!`](@ref) and `index`.
+"""
+function nindices(io::Union{HDF5Reader, HDF5Writer}, name::AbstractString)
+    key = "fields/$name"
+    haskey(io.file, key) || return 0
+    obj = io.file[key]
+    indexed = get(attrs(obj), "type", nothing) == "IndexedField"
+    n = indexed ? last(size(obj)) : 0
+    close(obj)
+    indexed || error("$key in $(io.file.filename) is not an indexed field")
+    return n
 end
 
 """

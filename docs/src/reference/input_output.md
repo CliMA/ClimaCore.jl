@@ -21,6 +21,7 @@ InputOutput.read_mesh
 InputOutput.read_topology
 InputOutput.read_space
 InputOutput.read_field
+InputOutput.nindices
 InputOutput.read_attributes
 InputOutput.defaultname
 ```

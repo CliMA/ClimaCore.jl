@@ -169,13 +169,13 @@ stored under. References between objects use the returned name. `Field`s and
 and require an explicit `name`.
 
 Objects that request the same name are stored in the groups `name`, `name_2`,
-`name_3`, ...: an object is stored in the first of them that matches it, whether
-`writer` or an earlier writer of the file created the group, so objects that
-match share a group. Objects match when their parameters, their data, and the
+`name_3`, and so on. An object is stored in the first of them that matches it,
+whether `writer` or an earlier writer of the file created the group, so objects
+that match share a group. Objects match when their parameters, their data, and the
 names of the objects they reference are the same. An object that matches none of
-the groups gets a new group with the first free name, unless `name` was in the
-file when `writer` opened it, e.g. with `overwrite = false`: then an error is
-thrown.
+the groups gets a new group with the first free name. If `name` was already in the
+file when `writer` opened it (e.g. with `overwrite = false`), an error is thrown
+instead.
 """
 function write!(writer::HDF5Writer, obj, name = defaultname(obj))
     get!(writer.cache, obj) do
@@ -637,7 +637,7 @@ end
 
 # write fields
 """
-    write!(writer::HDF5Writer, field::Fields.Field, name::AbstractString)
+    write!(writer::HDF5Writer, field::Fields.Field, name::AbstractString; index)
     write!(writer::HDF5Writer, fieldvector::Fields.FieldVector, name::AbstractString)
 
 Write `field` or `fieldvector` to the file of `writer` under `name` and return
@@ -650,9 +650,85 @@ as the group `fields/<name>`, and each component is written as a `Field` (or a
 nested `FieldVector`) under `<name>/<key>`, so the component `Y.c` of a
 `FieldVector` named `"Y"` is stored as `"Y/c"`. `Field`s and `FieldVector`s are
 not cached and can be written more than once under different names.
+
+With the keyword `index`, `field` is written at position `index` of the indexed
+field `name`, a dataset `fields/<name>` with one more dimension than the parent
+array of `field`, along which it grows. `index` must be in `1:n+1`, where `n` is
+the number of fields stored ([`nindices`](@ref)). An `index` of `n + 1` appends
+`field`, and a smaller `index` overwrites the field stored there. The fields of an
+indexed field share one space, element type, and data layout, which writing to a
+stored indexed field (e.g. in a file reopened with `overwrite = false`) checks.
+Read them back with [`read_field`](@ref) and `index`. Only a `Field` can be
+indexed, not a `FieldVector`.
 """
-function write!(writer::HDF5Writer, field::Fields.Field, name::AbstractString)
-    write!(writer, field, name, axes(field))
+function write!(
+    writer::HDF5Writer,
+    field::Fields.Field,
+    name::AbstractString;
+    index::Union{Integer, Nothing} = nothing,
+)
+    isnothing(index) && return write!(writer, field, name, axes(field))
+    path = "fields/$name"
+    n = nindices(writer, name)
+    1 <= index <= n + 1 ||
+        error("cannot write $path at index $index, which is not in 1:$(n + 1)")
+    space = axes(field)
+    array = parent(field)
+    attributes = field_attributes(field, "IndexedField", write!(writer, space))
+    dims, localidx, transfer = dataset_access(writer, field)
+    if n == 0
+        dataset = create_dataset(
+            writer.file,
+            path,
+            datatype(eltype(array)),
+            ((dims..., 1), (dims..., -1));
+            chunk = indexed_chunk(Fields.field_values(field), dims),
+            fill_time = :never,
+            transfer...,
+        )
+        for (key, value) in attributes
+            write_attribute(dataset, key, value)
+        end
+        space isa Spaces.AbstractPointSpace &&
+            write_local_geometry!(writer, name, space)
+    else
+        message = attribute_mismatch(writer, path, attributes)
+        if isnothing(message) && space isa Spaces.AbstractPointSpace
+            lg_array = Array(parent(Spaces.local_geometry_data(space)))
+            message =
+                dataset_mismatch(writer, "local_geometry_data/$name", lg_array)
+        end
+        isnothing(message) || error(message)
+        dataset = open_dataset(writer.file, path; transfer...)
+        index == n + 1 && HDF5.set_extent_dims(dataset, (dims..., n + 1))
+    end
+    dataset[localidx..., Int(index)] = array
+    close(dataset)
+    return name
+end
+
+"""
+    indexed_chunk(values, dims)
+
+Return the HDF5 chunk size of an indexed field whose fields have the data layout
+`values` and the size `dims`.
+
+The fields are concatenated along the last dimension of the dataset, with the
+field written at `index = i` at position `i`. No chunk holds data of two fields.
+Each field is one chunk, except with a `VIJHWithF` layout, where a field larger
+than 16 MiB is split along its elements into several chunks of about 16 MiB
+each. For example, a 40 MiB field of 100 elements is stored in three chunks of
+up to 34 elements.
+"""
+function indexed_chunk(values, dims)
+    values isa DataLayouts.VIJHWithF || return (dims..., 1)
+    h_dim = parent_h_dim(values)
+    field_bytes = sizeof(eltype(parent(values))) * prod(dims)
+    # HDF5 limits a chunk to 4 GiB
+    nchunks = cld(field_bytes, 16 * 2^20)
+    chunk_nelems = cld(dims[h_dim], nchunks)
+    chunk = ntuple(d -> d == h_dim ? chunk_nelems : dims[d], length(dims))
+    return (chunk..., 1)
 end
 
 """
@@ -751,12 +827,14 @@ function write!(
     name::AbstractString,
     space::Spaces.AbstractSpace,
 )
-    attributes = field_attributes(writer, field, "Field")
+    path = "fields/$name"
+    haskey(writer.file, path) && error("$path is already in $(writer.file.filename)")
+    attributes = field_attributes(field, "Field", write!(writer, space))
     dims, localidx, transfer = dataset_access(writer, field)
     array = parent(field)
     dataset = create_dataset(
         writer.file,
-        "fields/$name",
+        path,
         datatype(eltype(array)),
         dataspace(dims);
         transfer...,
@@ -771,16 +849,25 @@ function write!(
 end
 
 """
-    field_attributes(writer::HDF5Writer, field::Fields.Field, type::AbstractString)
+    write!(writer::HDF5Writer, space::Spaces.AbstractSpace)
+
+Write the grid of `space` and return the name it is stored under. A point space
+has no grid, so nothing is written and `nothing` is returned.
+"""
+write!(writer::HDF5Writer, space::Spaces.AbstractSpace) = write!(writer, Spaces.grid(space))
+write!(::HDF5Writer, ::Spaces.AbstractPointSpace) = nothing
+
+"""
+    field_attributes(field::Fields.Field, type::AbstractString, grid_name)
 
 Return the attributes of the dataset of `field`, whose type is `type`, as
-`name => value` pairs. The grid of `field` is written with [`write!`](@ref) if
-needed.
+`name => value` pairs. `grid_name` is the name of the group of the grid of
+`field`, from `write!(writer, axes(field))`.
 """
 function field_attributes(
-    writer::HDF5Writer,
     field::Fields.Field,
     type::AbstractString,
+    grid_name,
 )
     space = axes(field)
     attributes = Pair{String, Any}[
@@ -789,7 +876,7 @@ function field_attributes(
         "field_eltype" => string(eltype(field)),
     ]
     space isa Spaces.AbstractPointSpace && return attributes
-    push!(attributes, "grid" => write!(writer, Spaces.grid(space)))
+    push!(attributes, "grid" => grid_name)
     staggering = Spaces.staggering(space)
     isnothing(staggering) || push!(
         attributes,
