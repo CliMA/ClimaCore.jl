@@ -11,7 +11,7 @@ main
 - ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
   that of the space can be read back.
 - ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
-  fields to an existing file: the grids already in it are reused when they
+  fields to an existing file. The grids already in it are reused when they
   match, and otherwise writing throws an error.
 - ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
   take a `maxwaves` keyword. On GPUs, it caps the number of waves of blocks in
@@ -26,6 +26,8 @@ main
   holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
   faces. Fewer warps of each block are then idle, and more blocks fit on each
   multiprocessor.
+- ![][badge-✨feature/enhancement] `InputOutput.write!` and `read_field` take an
+  `index` to store fields on one space along a growable dimension.
 
 v1.1.0
 -------

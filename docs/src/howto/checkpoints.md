@@ -61,6 +61,20 @@ HDF5 library built with MPI support; see the
     fields under distinct names; fields are written each time, so the same field
     can be written under different names at different times. A space already in
     the file is reused if it matches, and otherwise writing throws an error.
+    Fields on one space, such as the outputs of a run, can also be written at
+    consecutive indices of one indexed field and read back by index.
+
+    ```@example checkpoints
+    InputOutput.HDF5Writer(filename, context; overwrite = false) do writer
+        for index in 1:3
+            InputOutput.write!(writer, index .* Y.c.θ, "θ_sequence"; index)
+        end
+    end
+    InputOutput.HDF5Reader(filename, context) do reader
+        θ₂ = InputOutput.read_field(reader, "θ_sequence"; index = 2)
+        (InputOutput.nindices(reader, "θ_sequence"), parent(θ₂) == 2 .* parent(Y.c.θ))
+    end
+    ```
 
  5. In a distributed run, the context is an `MPICommsContext`, and every rank
     writes its elements and reads them back onto a topology distributed the
