@@ -450,10 +450,6 @@ end
         throw(
             ArgumentError("masked GPU reductions require an `init` value"),
         )
-    # The order of the points in the map of a VIJHMask varies between runs, and so would
-    # the roundoff error of a reduction over them.
-    mask isa DataLayouts.VIJHMask &&
-        throw(ArgumentError("GPU reductions cannot be masked with a VIJHMask"))
     kernel_kwargs = (; mask, init...) # capture kwargs as NamedTuple (Pairs isn't isbitstype)
     function kernel_function(results, finished_blocks, arg, num_blocks)
         result = DataLayouts.reduce_points(ThisBlock(), op, arg; kernel_kwargs...)

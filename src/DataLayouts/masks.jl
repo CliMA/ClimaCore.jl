@@ -60,30 +60,22 @@ end
     set_mask_maps!(mask)
 
 Update the count and index maps of an [`IJHMask`](@ref) or [`VIJHMask`](@ref) based on
-the values in `mask.is_active`, and return `mask`. For an `IJHMask`, this allocates memory
-when using GPUs, so it should only be called infrequently; for a `VIJHMask`, it runs on the
-device of the mask without allocating.
+the values in `mask.is_active`, and return `mask`. This runs on the device of the mask
+without allocating. On CPUs, the maps list the active columns or points in order; on GPUs,
+each warp of consecutive columns or points appends its active ones in order, but the warps
+append in an order that can vary between runs. This order does not affect the results of
+masked loops, but masked GPU reductions can round differently between runs.
 """
 function set_mask_maps!(mask::IJHMask)
-    using_arrays = parent(mask.is_active) isa Array
-    is_active = using_arrays ? mask.is_active : rebuild(mask.is_active, Array)
-    i_map = using_arrays ? mask.i_map : Array(mask.i_map)
-    j_map = using_arrays ? mask.j_map : Array(mask.j_map)
-    h_map = using_arrays ? mask.h_map : Array(mask.h_map)
-    n = 1
-    @inbounds for index in CartesianIndices(is_active)
-        is_active[index] || continue
-        i_map[n] = index[2]
-        j_map[n] = index[3]
-        h_map[n] = index[4]
+    n = 0
+    @inbounds for index in CartesianIndices(mask.is_active)
+        mask.is_active[index] || continue
         n += 1
+        mask.i_map[n] = index[2]
+        mask.j_map[n] = index[3]
+        mask.h_map[n] = index[4]
     end
-    fill!(mask.N, n - 1)
-    if !using_arrays
-        copyto!(mask.i_map, i_map)
-        copyto!(mask.j_map, j_map)
-        copyto!(mask.h_map, h_map)
-    end
+    fill!(mask.N, n)
     return mask
 end
 
@@ -107,18 +99,15 @@ Return whether a [`DataMask`](@ref) marks the point at `index` as active.
 
 A [`DataMask`](@ref) that marks the points of a [`VIJFH`](@ref) or [`VIJHF`](@ref) layout
 as active or inactive. The constructor marks every point as active; modify `is_active` and
-call [`set_mask_maps!`](@ref) to change the mask. Its maps are built on the device of the
-mask without allocating, so a point loop can update its mask every time it runs, and only
-spend threads on the points that need work.
+call [`set_mask_maps!`](@ref) to change the mask. Since its maps are built on the device
+of the mask without allocating, a point loop can update its mask every time it runs, and
+only spend threads on the points that need work.
 
 # Fields
 
   - `is_active`: A layout similar to `data` that holds the boolean mask.
   - `N`: A one-element array that holds the total number of active points.
-  - `point_map`: An array that holds the zero-based linear index of each active point, in
-    the order of the points of `data` on CPUs, and in that order within each warp of 32
-    points on GPUs, whose warps append their active points in any order. Since this order
-    can vary between runs, GPU reductions cannot be masked with a `VIJHMask`.
+  - `point_map`: An array that holds the zero-based linear index of each active point.
 """
 struct VIJHMask{D, A} <: DataMask
     is_active::D

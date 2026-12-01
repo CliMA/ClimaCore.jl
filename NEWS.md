@@ -18,9 +18,13 @@ main
   each multiprocessor.
 - ![][badge-✨feature/enhancement] `DataLayouts.VIJHMask` marks single points of
   a data layout as active, for point loops (`DataLayouts.foreach_point` and
-  masked `copyto!`) whose work varies between points. On GPUs, its map of active
-  points is built on the device without allocating, so a loop can update its
-  mask every time it runs and spend threads only on the points that need work.
+  masked `copyto!`) whose work varies between points.
+- ![][badge-🚀performance] On GPUs, `DataLayouts.set_mask_maps!` builds the maps
+  of an `IJHMask` or a `VIJHMask` on the device without allocating, so a loop can
+  update its mask every time it runs and spend threads only on the columns or
+  points that need work. The maps list the active columns or points in an order
+  that can vary between runs, so masked GPU reductions can round differently
+  between runs.
 
 v1.0.10
 -------

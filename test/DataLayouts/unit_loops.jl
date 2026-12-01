@@ -263,7 +263,8 @@ end
 end
 
 # The maps of a VIJHMask hold every active point once (on GPUs, in an arbitrary order of
-# warps), and masked broadcasts and point loops leave its inactive points untouched.
+# warps), masked broadcasts and point loops leave its inactive points untouched, and masked
+# reductions combine its active points (whose integer values have no roundoff).
 @testset "point masks" begin
     device = ClimaComms.device()
     data = test_data(device, Float64, 1, 37)
@@ -283,6 +284,8 @@ end
         data[] = 2 * a[]
     end
     @test Array(parent(data)) == ifelse.(is_active, 2 .* Array(parent(a)), original)
+    @test DataLayouts.reduce_points(+, a; mask, init = 0.0) ==
+          sum(Array(parent(a))[is_active])
     @test_throws ArgumentError DataLayouts.foreach_column(Returns(nothing), data; mask)
 end
 

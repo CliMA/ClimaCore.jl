@@ -58,35 +58,47 @@ Base.parent(array::CompactDeviceView) = device_array(array.parent)
 
 DataLayouts.DataScope(::Type{<:CompactDeviceArray}) = ThisKernel()
 
-# Each warp of consecutive points appends its active points to the map with one atomic
-# addition, so the order of the warps in the map is arbitrary, but no point is missed or
-# repeated, and no buffer is needed for a scan.
-function DataLayouts.set_mask_maps!(mask::DataLayouts.VIJHMask{<:Any, <:CUDA.CuArray})
+# Each warp of consecutive entries of is_active appends its active entries to the maps with
+# one atomic addition, so the order of the warps in the maps can vary between runs, but no
+# entry is missed or repeated, and no buffer is needed for a scan.
+function DataLayouts.set_mask_maps!(
+    mask::Union{
+        DataLayouts.IJHMask{<:Any, <:CUDA.CuArray},
+        DataLayouts.VIJHMask{<:Any, <:CUDA.CuArray},
+    },
+)
     is_active = vec(parent(mask.is_active))
     fill!(mask.N, 0)
     threads = 256
     blocks = cld(length(is_active), threads)
-    CUDA.@cuda threads blocks append_active_points!(mask.point_map, mask.N, is_active)
+    CUDA.@cuda threads blocks append_active_entries!(mask, is_active)
     return mask
 end
-function append_active_points!(point_map, N, is_active)
-    point = (CUDA.blockIdx().x - Int32(1)) * CUDA.blockDim().x + CUDA.threadIdx().x
-    active = point <= length(is_active) && @inbounds is_active[point]
+function append_active_entries!(mask, is_active)
+    entry = (CUDA.blockIdx().x - Int32(1)) * CUDA.blockDim().x + CUDA.threadIdx().x
+    active = entry <= length(is_active) && @inbounds is_active[entry]
     lanes = CUDA.vote_ballot_sync(CUDA.FULL_MASK, active)
     lane = CUDA.laneid()
-    first_entry = Int32(0)
+    T = eltype(mask.N)
+    first_n = zero(T)
     if lane == 1 && !iszero(lanes)
-        first_entry = CUDA.atomic_add!(pointer(N), Int32(count_ones(lanes)))
+        first_n = CUDA.atomic_add!(pointer(mask.N), T(count_ones(lanes)))
     end
-    first_entry = CUDA.shfl_sync(CUDA.FULL_MASK, first_entry, 1)
+    first_n = CUDA.shfl_sync(CUDA.FULL_MASK, first_n, 1)
     if active
-        entry =
-            first_entry +
-            Int32(count_ones(lanes & ((one(UInt32) << (lane - 1)) - one(UInt32))))
-        @inbounds point_map[entry + 1] = point - Int32(1)
+        lower_lanes = lanes & ((one(UInt32) << (lane - 1)) - one(UInt32))
+        @inbounds set_map_entry!(mask, first_n + T(count_ones(lower_lanes)) + one(T), entry)
     end
     return nothing
 end
+Base.@propagate_inbounds function set_map_entry!(mask::DataLayouts.IJHMask, n, column)
+    index = CartesianIndices(mask.is_active)[column]
+    mask.i_map[n] = index[2]
+    mask.j_map[n] = index[3]
+    mask.h_map[n] = index[4]
+end
+Base.@propagate_inbounds set_map_entry!(mask::DataLayouts.VIJHMask, n, point) =
+    mask.point_map[n] = point - one(point)
 DataLayouts.DataScope(
     ::Type{<:CompactDeviceView{<:Any, <:Any, <:Any, <:Any, <:Any, <:Any, A}},
 ) where {A} = DataLayouts.DataScope(A)
