@@ -421,6 +421,17 @@ Base.@propagate_inbounds function DataLayouts.subscope_index_view(
     return DataLayouts.ActivePointIndices{Nv}(indices.mask, indices.indices[view_range])
 end
 
+Base.@propagate_inbounds function DataLayouts.subscope_index_view(
+    ::Union{ThisKernel, ThisCooperativeGroup},
+    indices::DataLayouts.ActiveMaskedPointIndices{Nv, Ni, Nj},
+    view_range,
+) where {Nv, Ni, Nj}
+    return DataLayouts.ActiveMaskedPointIndices{Nv, Ni, Nj}(
+        indices.mask,
+        indices.indices[view_range],
+    )
+end
+
 # A unit range indexed at the positions in view_range is the same range of
 # positions shifted by its offset, which is zero for the Base.OneTo ranges
 # returned by eachindex.

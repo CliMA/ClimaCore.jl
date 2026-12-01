@@ -57,6 +57,36 @@ end
 Base.parent(array::CompactDeviceView) = device_array(array.parent)
 
 DataLayouts.DataScope(::Type{<:CompactDeviceArray}) = ThisKernel()
+
+# Each warp of consecutive points appends its active points to the map with one atomic
+# addition, so the order of the warps in the map is arbitrary, but no point is missed or
+# repeated, and no buffer is needed for a scan.
+function DataLayouts.set_mask_maps!(mask::DataLayouts.VIJHMask{<:Any, <:CUDA.CuArray})
+    is_active = vec(parent(mask.is_active))
+    fill!(mask.N, 0)
+    threads = 256
+    blocks = cld(length(is_active), threads)
+    CUDA.@cuda threads blocks append_active_points!(mask.point_map, mask.N, is_active)
+    return mask
+end
+function append_active_points!(point_map, N, is_active)
+    point = (CUDA.blockIdx().x - Int32(1)) * CUDA.blockDim().x + CUDA.threadIdx().x
+    active = point <= length(is_active) && @inbounds is_active[point]
+    lanes = CUDA.vote_ballot_sync(CUDA.FULL_MASK, active)
+    lane = CUDA.laneid()
+    first_entry = Int32(0)
+    if lane == 1 && !iszero(lanes)
+        first_entry = CUDA.atomic_add!(pointer(N), Int32(count_ones(lanes)))
+    end
+    first_entry = CUDA.shfl_sync(CUDA.FULL_MASK, first_entry, 1)
+    if active
+        entry =
+            first_entry +
+            Int32(count_ones(lanes & ((one(UInt32) << (lane - 1)) - one(UInt32))))
+        @inbounds point_map[entry + 1] = point - Int32(1)
+    end
+    return nothing
+end
 DataLayouts.DataScope(
     ::Type{<:CompactDeviceView{<:Any, <:Any, <:Any, <:Any, <:Any, <:Any, A}},
 ) where {A} = DataLayouts.DataScope(A)

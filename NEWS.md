@@ -16,6 +16,11 @@ main
   such as columns of 80 cell faces) gives each slice a sub-block of 96 threads
   instead of 128, so that fewer warps of a block are idle and more blocks fit on
   each multiprocessor.
+- ![][badge-✨feature/enhancement] `DataLayouts.VIJHMask` marks single points of
+  a data layout as active, for point loops (`DataLayouts.foreach_point` and
+  masked `copyto!`) whose work varies between points. On GPUs, its map of active
+  points is built on the device without allocating, so a loop can update its
+  mask every time it runs and spend threads only on the points that need work.
 
 v1.0.10
 -------

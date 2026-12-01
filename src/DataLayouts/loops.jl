@@ -16,6 +16,8 @@ end
 @inline is_valid_slice_mask(::IJHMask, ::typeof(view)) = true
 @inline is_valid_slice_mask(::IJHMask, ::typeof(column)) = true
 @inline is_valid_slice_mask(::IJHMask, _) = false
+@inline is_valid_slice_mask(::VIJHMask, ::typeof(view)) = true
+@inline is_valid_slice_mask(::VIJHMask, _) = false
 
 @inline all_indexables(arg) = (arg,)
 @inline all_indexables(arg::Tuple) =
@@ -50,10 +52,15 @@ end
     ActiveColumnIndices(mask)
 @inline each_maskable_slice_index(mask::IJHMask, ::typeof(view), args...) =
     ActivePointIndices{nlevels(first_indexable(args))}(mask)
+@inline function each_maskable_slice_index(mask::VIJHMask, ::typeof(view), args...)
+    (; Nv, Ni, Nj) = vijh_params(first_indexable(args))
+    return ActiveMaskedPointIndices{Nv, Ni, Nj}(mask)
+end
 
 # Every valid mask and slice operator combination has indexable slice indices:
 # NoMask uses the full index ranges, and IJHMask (which only supports column
-# and view slices) uses compacted active indices, so no combination requires
+# and view slices) and VIJHMask (which only supports view slices) use compacted
+# active indices, so no combination requires
 # filtering the indices with a per-slice mask lookup.
 @noinline throw_invalid_slice_mask(mask, op::O) where {O} =
     throw(ArgumentError(invalid_mask_string(mask, op)))
@@ -564,6 +571,7 @@ end
 const StridedActiveIndices = Union{
     ActiveColumnIndices{<:Any, <:StridedRange},
     ActivePointIndices{<:Any, <:Any, <:StridedRange},
+    ActiveMaskedPointIndices{<:Any, <:Any, <:Any, <:Any, <:StridedRange},
 }
 @inline index_positions(indices::StridedActiveIndices) = indices.indices
 Base.@propagate_inbounds slice_index(::StridedRange, i) = i

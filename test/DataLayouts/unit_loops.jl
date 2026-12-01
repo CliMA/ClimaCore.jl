@@ -262,6 +262,30 @@ end
     @test parent(point .+ data) == parent(data) .+ Array(parent(point))[]
 end
 
+# The maps of a VIJHMask hold every active point once (on GPUs, in an arbitrary order of
+# warps), and masked broadcasts and point loops leave its inactive points untouched.
+@testset "point masks" begin
+    device = ClimaComms.device()
+    data = test_data(device, Float64, 1, 37)
+    a = test_data(device, Float64, 1, 37)
+    mask = DataLayouts.VIJHMask(data)
+    @test Array(mask.N)[] == length(data)
+    is_active = rand(Bool, size(parent(DataLayouts.is_active(mask))))
+    copyto!(parent(DataLayouts.is_active(mask)), is_active)
+    DataLayouts.set_mask_maps!(mask)
+    N = Array(mask.N)[]
+    @test N == count(is_active)
+    @test sort(Array(mask.point_map)[1:N]) == findall(vec(is_active)) .- 1
+    original = Array(parent(data))
+    copyto!(data, Base.broadcasted(+, a, 1.0), mask)
+    @test Array(parent(data)) == ifelse.(is_active, Array(parent(a)) .+ 1, original)
+    DataLayouts.foreach_point(data, a; mask) do data, a
+        data[] = 2 * a[]
+    end
+    @test Array(parent(data)) == ifelse.(is_active, 2 .* Array(parent(a)), original)
+    @test_throws ArgumentError DataLayouts.foreach_column(Returns(nothing), data; mask)
+end
+
 # A multi-element tuple is indexed along the first (level) dimension, as in Base,
 # and an IJHMask leaves inactive columns untouched, as for any other broadcast.
 @testset "multi-element tuple broadcasts with a mask" begin

@@ -114,3 +114,11 @@ kernels launch one thread per active column instead of one per column, so no
 threads are spent on masked-out points. The order in which active columns
 appear in the maps does not affect results; its effect on GPU performance has
 not been measured.
+
+`DataLayouts.VIJHMask` marks single points instead of columns, for point loops
+whose work varies between points. It is not a space mask: it is passed to the
+`mask` keyword of `DataLayouts.foreach_point`, or to `copyto!` of a data layout.
+On a GPU, `DataLayouts.set_mask_maps!` builds its map of active points on the
+device without allocating, so the mask can change every time a loop runs. The
+warps of that kernel append their active points in an order that can vary
+between runs, so GPU reductions cannot be masked with a `VIJHMask`.

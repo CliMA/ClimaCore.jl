@@ -80,6 +80,7 @@ DataLayouts.fold_points
 DataLayouts.DataMask
 DataLayouts.NoMask
 DataLayouts.IJHMask
+DataLayouts.VIJHMask
 DataLayouts.is_active
 DataLayouts.set_mask_maps!
 DataLayouts.should_compute
