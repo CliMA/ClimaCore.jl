@@ -8,6 +8,7 @@ unit_tests = [
     UnitTest("DataLayouts slice indexing & setindex!"   ,"DataLayouts/unit_indexing.jl"; tier = :unit, subsystem = :datalayouts),
     UnitTest("DataLayouts scopes"                       ,"DataLayouts/unit_scopes.jl"; tier = :unit, subsystem = :datalayouts),
     UnitTest("DataLayouts loops"                        ,"DataLayouts/unit_loops.jl"; tier = :unit, subsystem = :datalayouts),
+    UnitTest("DataLayouts register views"               ,"DataLayouts/unit_register_views.jl"; tier = :unit, subsystem = :datalayouts),
     UnitTest("DataLayouts mapreduce"                    ,"DataLayouts/unit_mapreduce.jl"; tier = :unit, subsystem = :datalayouts),
     UnitTest("DataLayouts layout args"                  ,"DataLayouts/unit_layout_args.jl"; tier = :unit, subsystem = :datalayouts),
     UnitTest("DataLayouts fill and copyto"              ,"DataLayouts/unit_fill_and_copyto.jl"; tier = :unit, subsystem = :datalayouts, slow = true), # 1.5 min: ~200 concrete layout types to specialize
