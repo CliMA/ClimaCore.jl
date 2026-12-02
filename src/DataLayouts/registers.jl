@@ -62,9 +62,11 @@ Base.@propagate_inbounds rebuild(
     Nf = num_basetypes(eltype(array), fieldtype(T, i))
     first_f = Int(stable_fieldoffset(T, Val(i))) ÷ sizeof(eltype(array))
     Nl = cld(register_array_params(Sz, Val(F)).Np, Stride)
-    storage =
-        view(array.array, StaticArrays.SUnitRange(first_f * Nl + 1, (first_f + Nf) * Nl))
-    return RegisterArray{Base.setindex(Sz, Nf, F), F, Stride}(storage)
+    # A field view of a field view is a block of the same MArray, since inferring Base's
+    # view of a view walks Base's error paths when the field index is not a constant.
+    (storage, (start,)) = dense_array_and_index(array.array, (1,))
+    block = StaticArrays.SUnitRange(start + first_f * Nl, start + (first_f + Nf) * Nl - 1)
+    return RegisterArray{Base.setindex(Sz, Nf, F), F, Stride}(view(storage, block))
 end
 
 # Map a linear index into the full array onto this thread's own storage:
