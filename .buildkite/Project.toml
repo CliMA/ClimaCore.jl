@@ -52,6 +52,7 @@ ThreadsX = "ac1d9e8a-700a-412c-b207-f0111f4b6c0d"
 UnrolledUtilities = "0fe1646c-419e-43be-ac14-22321958931b"
 
 [sources]
+ClimaComms = {rev = "dy/l2_fetch_granularity", url = "https://github.com/CliMA/ClimaComms.jl"}
 ClimaCore = {path = ".."}
 ClimaCoreTempestRemap = {path = "../lib/ClimaCoreTempestRemap"}
 
