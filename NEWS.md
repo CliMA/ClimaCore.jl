@@ -4,6 +4,9 @@ ClimaCore.jl Release Notes
 main
 -------
 
+v1.1.0
+-------
+
 - ![][badge-✨feature/enhancement] `Spaces.create_dss_buffer(field1, field2, ...)`
   returns a `Topologies.MultiDSSBuffer`, whose per-field buffers share one send
   buffer, one receive buffer, and one graph context, so that
