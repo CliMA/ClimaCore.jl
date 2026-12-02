@@ -563,3 +563,20 @@ end
         heavy_body!, GPU.o, GPU.x, GPU.y; maxregs = Val(:device),
     )
 end
+
+@testset "wave caps of foreach_slice" begin
+    # Loops take the value of MAX_WAVES[] by default.
+    @test CUDA_EXT.default_max_waves(Val(3)) == 3
+    @test CUDA_EXT.default_max_waves(Val(:auto)) == CUDA_EXT.MAX_WAVES[]
+
+    # Every cap gives the values of the default launch, and each cap is a launch
+    # configuration of its own.
+    DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y)
+    reference = Array(parent(GPU.o))
+    for waves in (1, 2)
+        empty!(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE)
+        DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y; maxwaves = Val(waves))
+        @test isequal(Array(parent(GPU.o)), reference)
+        @test any(key -> key[3] == waves, keys(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE))
+    end
+end

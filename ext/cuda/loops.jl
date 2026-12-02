@@ -41,14 +41,14 @@ end
 # Only run a fused foreach_slice kernel when every slice has an inferrable size.
 # Also, avoid launching fused loops on MPI ranks that do not own any elements.
 @inline @noconsts DataLayouts._foreach_slice(
-    scope::ThisHost{L, R},
+    scope::ThisHost{L, R, W},
     op::O,
     f::F,
     mask,
     enumerate,
     serial,
     args...,
-) where {L, R, O, F} =
+) where {L, R, W, O, F} =
     if !unrolled_all(Base.Fix1(has_inferred_slice_size, op), args)
         DataLayouts.unfused_slice_loop(scope, op, f, args...; mask, enumerate)
     elseif !isempty(DataLayouts.each_slice_index(op, DataLayouts.first_indexable(args)))
@@ -74,6 +74,7 @@ end
             enumerate,
             compact_args,
             max_slices,
+            default_max_waves(Val(W)),
         )
     end
 
@@ -119,6 +120,7 @@ function launch_slice_loop(
     enumerate,
     compact_args,
     max_slices,
+    max_waves,
 ) where {O, F}
     capped_subscope = DataLayouts.with_register_cap(subscope, R)
     kernel_function = slice_loop_kernel(capped_subscope, op, f, mask, enumerate)
@@ -126,15 +128,15 @@ function launch_slice_loop(
     compiles = @lock SHMEM_LEVEL_CACHE_LOCK get(SHMEM_LEVEL_CACHE, key, nothing)
     next = next_shmem_level(subscope)
     compiles === false && return launch_slice_loop(
-        next, Val(true), R, op, f, mask, enumerate, compact_args, max_slices,
+        next, Val(true), R, op, f, mask, enumerate, compact_args, max_slices, max_waves,
     )
-    exceeded = launch_subblock_loop(kernel_function, R, compact_args, max_slices)
+    exceeded = launch_subblock_loop(kernel_function, R, compact_args, max_slices, max_waves)
     isnothing(compiles) &&
         @lock SHMEM_LEVEL_CACHE_LOCK SHMEM_LEVEL_CACHE[key] = isnothing(exceeded)
     isnothing(exceeded) && return nothing
     warn_shmem_level_exceeded(f, subscope, next, exceeded)
     return launch_slice_loop(
-        next, Val(true), R, op, f, mask, enumerate, compact_args, max_slices,
+        next, Val(true), R, op, f, mask, enumerate, compact_args, max_slices, max_waves,
     )
 end
 @noconsts function launch_slice_loop(
@@ -147,10 +149,11 @@ end
     enumerate,
     compact_args,
     max_slices,
+    max_waves,
 ) where {O, F}
     capped_subscope = DataLayouts.with_register_cap(subscope, R)
     kernel_function = slice_loop_kernel(capped_subscope, op, f, mask, enumerate)
-    exceeded = launch_subblock_loop(kernel_function, R, compact_args, max_slices)
+    exceeded = launch_subblock_loop(kernel_function, R, compact_args, max_slices, max_waves)
     isnothing(exceeded) || throw_shmem_level_exceeded(f, subscope, exceeded)
     return nothing
 end
@@ -169,10 +172,12 @@ function launch_slice_loop(
     enumerate,
     compact_args,
     max_slices,
+    max_waves,
 ) where {R, O, F}
     kernel_function = slice_loop_kernel(subscope, op, f, mask, enumerate)
     granularity = mask isa DataLayouts.NoMask ? nothing : THREADS_PER_WARP
-    config = fun -> launch_configuration(fun, max_slices; strict = false, granularity)
+    config =
+        fun -> launch_configuration(fun, max_slices; strict = false, max_waves, granularity)
     auto_launch!(
         kernel_function,
         compact_args;
@@ -220,6 +225,7 @@ function launch_subblock_loop(
     ::Val{R},
     compact_args,
     max_slices,
+    max_waves,
 ) where {K, R}
     subscope = kernel_function.subscope
     subblock_threads = Int(DataLayouts.num_threads(subscope))
@@ -230,12 +236,14 @@ function launch_subblock_loop(
             max_block_threads == subblock_threads ?
             launch_configuration(
                 fun, subblock_threads, max_slices;
+                max_waves,
                 granularity = subblock_threads,
                 shmem,
             ) :
             launch_configuration(
                 fun, max_slices * subblock_threads;
                 strict = false,
+                max_waves,
                 granularity = subblock_threads,
                 shmem,
             )
@@ -247,6 +255,11 @@ function launch_subblock_loop(
         maxregs = register_cap(Val(R), subscope),
     )
 end
+
+# The wave cap of a slice loop's launch (see maxwaves in DataLayouts.foreach_slice). It is
+# read at launch, because MAX_WAVES is only set when the extension loads.
+default_max_waves(::Val{W}) where {W} = W
+default_max_waves(::Val{:auto}) = MAX_WAVES[]
 
 # Warn that a loop is launched at the next level of shared memory (see launch_slice_loop),
 # once per kernel (at the launch whose compilation reports the bytes). A loop given no shared
@@ -493,10 +506,12 @@ end
     return CUDA.@allowscalar @inbounds results[1]
 end
 
-# Construct a scope with at least one thread for each warp in the given scope.
+# A scope with at least one thread for each warp of the given scope. Its threads combine the
+# results of the warps by shuffling values (see shuffles_in_warp), so their number is
+# rounded up to a power of two.
 @inline warps_to_threads(::ThisBlock) = ThisWarp()
 @inline warps_to_threads(::ThisSubBlock{N}) where {N} =
-    ThisSubBlock{cld(N, THREADS_PER_WARP)}()
+    ThisSubBlock{nextpow(2, cld(N, THREADS_PER_WARP))}()
 
 # Reduce each thread's points, then combine the results of the threads that were
 # assigned points (other threads' results are undefined or duplicates). Not all

@@ -42,13 +42,14 @@ assigned to any [`DataLayout`](@ref) backed by a `CuArray`, and it is replaced
 with its device-side analogue [`ThisKernel`](@ref) through `Adapt.jl`. Aside
 from array allocations, other standard `DataScope` operations are not supported.
 
-The type parameters are the level of shared memory that slice loops over the scope give
-each slice (see `shmem` in [`DataLayouts.foreach_slice`](@ref)) and the register cap of
-their kernels (see `maxregs`), each `:auto` unless another is chosen (see
-[`DataLayouts.with_shared_memory`](@ref) and [`DataLayouts.with_register_cap`](@ref)).
+The type parameters are the level of shared memory that slice loops over the scope give each
+slice (see `shmem` in [`DataLayouts.foreach_slice`](@ref)), the register cap of their
+kernels (see `maxregs`), and the wave cap of their launches (see `maxwaves`), each `:auto`
+unless another is chosen (see [`DataLayouts.with_shared_memory`](@ref),
+[`DataLayouts.with_register_cap`](@ref), and [`DataLayouts.with_wave_cap`](@ref)).
 """
-struct ThisHost{L, R} <: DataLayouts.DataScope end
-ThisHost() = ThisHost{:auto, :auto}()
+struct ThisHost{L, R, W} <: DataLayouts.DataScope end
+ThisHost() = ThisHost{:auto, :auto, :auto}()
 
 # Bytes of dynamic shared memory per thread at a level of DataLayouts.foreach_slice (:auto is
 # chosen per loop; see slice_subscope_at_level), for slices of N threads. They are a type
@@ -56,9 +57,11 @@ ThisHost() = ThisHost{:auto, :auto}()
 # function; no slice loop runs while the extension precompiles.
 @generated shmem_level_bytes(::Val{L}, ::Val{N}) where {L, N} =
     L isa Integer ? Int(L) : L == :none ? 0 : device_shmem_level_bytes(L, N)
-DataLayouts.with_shared_memory(::ThisHost{<:Any, R}, ::Val{L}) where {L, R} =
-    ThisHost{L, R}()
-DataLayouts.with_register_cap(::ThisHost{L}, ::Val{R}) where {L, R} = ThisHost{L, R}()
+DataLayouts.with_shared_memory(::ThisHost{<:Any, R, W}, ::Val{L}) where {L, R, W} =
+    ThisHost{L, R, W}()
+DataLayouts.with_register_cap(::ThisHost{L, <:Any, W}, ::Val{R}) where {L, R, W} =
+    ThisHost{L, R, W}()
+DataLayouts.with_wave_cap(::ThisHost{L, R}, ::Val{W}) where {L, R, W} = ThisHost{L, R, W}()
 
 DataLayouts.num_threads(::ThisHost) = throw(ArgumentError("Cannot get num_threads on host"))
 DataLayouts.thread_rank(::ThisHost) = throw(ArgumentError("Cannot get thread_rank on host"))
@@ -86,6 +89,7 @@ struct ThisKernel <: DataLayouts.DataScope end
 # THREADS_PER_WARP points. ThisBlock stays a subscope of ThisKernel even though
 # it is not part of the static partitioning chain; it is the scope of every
 # shared-memory allocation (see DataScope(::Type{<:CUDA.CuDeviceArray}) above).
+@inline DataLayouts.partition(::ThisKernel) = ThisSubBlock{MAX_SUBBLOCK_LAUNCH_THREADS}()
 @inline DataLayouts.num_threads(::ThisKernel) =
     DataLayouts.num_subscopes(ThisBlock(), ThisKernel()) *
     DataLayouts.num_threads(ThisBlock())
@@ -95,6 +99,16 @@ struct ThisKernel <: DataLayouts.DataScope end
            DataLayouts.thread_rank(ThisBlock())
 end
 @inline DataLayouts.strided_access(::ThisKernel) = true
+
+# To improve occupancy, make the number of warps per subscope as small as possible without
+# requiring additional coarsening.
+@inline function DataLayouts.points_subscope(scope::ThisKernel, max_slice_points::Int)
+    subscope = Base.@invoke DataLayouts.points_subscope(scope::Any, max_slice_points)
+    DataLayouts.num_threads(subscope) <= THREADS_PER_WARP && return subscope
+    coarsening = cld(max_slice_points, DataLayouts.num_threads(subscope))
+    N = cld(max_slice_points, coarsening * THREADS_PER_WARP) * THREADS_PER_WARP
+    return ThisSubBlock{N}()
+end
 
 """
     ThisCooperativeGroup
@@ -111,6 +125,8 @@ Subtypes:
   - [`ThisSubBlock`](@ref): `N` threads of a block; [`ThisWarp`](@ref) is the `N = 32` case.
 """
 abstract type ThisCooperativeGroup <: DataLayouts.DataScope end
+
+@inline DataLayouts.is_subscope(::ThisCooperativeGroup, ::ThisKernel) = true
 
 """
     ThisBlock()
@@ -136,25 +152,30 @@ struct ThisBlock <: ThisCooperativeGroup end
 # As UInt32s, since a signed division by a power of two has to allow for negative values.
 @inline DataLayouts.num_threads(::ThisBlock) = CUDA.blockDim().x % UInt32
 @inline DataLayouts.thread_rank(::ThisBlock) = CUDA.threadIdx().x % UInt32
+@inline DataLayouts.num_subscopes(::ThisBlock, ::ThisKernel) = CUDA.gridDim().x % UInt32
+@inline DataLayouts.subscope_rank(::ThisBlock, ::ThisKernel) = CUDA.blockIdx().x % UInt32
 @inline DataLayouts.synchronize(::ThisBlock) = CUDA.sync_threads()
 
 """
     ThisSubBlock{N, B}()
 
-[`DataScope`](@ref) that represents `N` threads in [`ThisBlock`](@ref), where
-`N` is typically a power of two. The buffers of the sub-block (see `scoped_static_array`)
-can use `B` bytes of the block's dynamic shared memory per thread (`N * B` bytes, rounded
-down to the buffer alignment), which is set by the level of the slice loop that assigns a
-slice to the sub-block (see [`ThisHost`](@ref)) and is the `:medium` level by default.
-Sub-blocks of the same threads are the same subscope, whatever their shared memory (e.g.,
-for `is_subscope`, which finds a slice loop's sub-block among the partitions of a kernel).
-A third parameter is whether the slice loop has a register cap (see `thread_rank` below).
+[`DataScope`](@ref) that represents `N` threads in [`ThisBlock`](@ref), where `N` is a power
+of two or a multiple of the warp size. The buffers of the sub-block (see
+`scoped_static_array`) can use `B` bytes of the block's dynamic shared memory per thread
+(`N * B` bytes, rounded down to the buffer alignment), which is set by the level of the
+slice loop that assigns a slice to the sub-block (see [`ThisHost`](@ref)) and is the
+`:medium` level by default. A third parameter is whether the slice loop has a register cap
+(see `thread_rank` below).
 """
 struct ThisSubBlock{N, B, R} <: ThisCooperativeGroup end
 ThisSubBlock{N, B}() where {N, B} = ThisSubBlock{N, B, false}()
 ThisSubBlock{N}() where {N} = ThisSubBlock{N, shmem_level_bytes(Val(:medium), Val(N))}()
 
-Base.:(==)(::ThisSubBlock{N}, ::ThisSubBlock{N}) where {N} = true
+@inline DataLayouts.is_subscope(::ThisSubBlock, ::ThisBlock) = true
+@inline DataLayouts.is_subscope(
+    subscope::ThisSubBlock{M},
+    scope::ThisSubBlock{N},
+) where {M, N} = M == N || DataLayouts.is_subscope(subscope, DataLayouts.partition(scope))
 
 """
     ThisWarp()
@@ -173,19 +194,22 @@ register_cap(::Val{:none}, _) = nothing
 register_cap(::Val{:auto}, _) = nothing
 register_cap(::Val{R}, _) where {R} = Int(R)
 
-# Sub-blocks are halved until they hold MIN_THREADS_PER_SUBBLOCK threads, which
-# are partitioned into single threads. Halving keeps every sub-block aligned
-# with the lanes of a warp, which thread_rank and synchronize below rely on.
+# A sub-block of a power of two threads is halved until it holds MIN_THREADS_PER_SUBBLOCK
+# threads, which are partitioned into single threads. Any other sub-block holds a multiple
+# of the warp size and is partitioned into warps. Either way, every sub-block stays aligned
+# with the lanes of a warp, as thread_rank and synchronize below require.
 @inline DataLayouts.partition(::ThisSubBlock{N, B, R}) where {N, B, R} =
-    N <= MIN_THREADS_PER_SUBBLOCK ? DataLayouts.ThisThread() : ThisSubBlock{N ÷ 2, B, R}()
+    N <= MIN_THREADS_PER_SUBBLOCK ? DataLayouts.ThisThread() :
+    ispow2(N) ? ThisSubBlock{N ÷ 2, B, R}() : ThisSubBlock{THREADS_PER_WARP, B, R}()
 @inline DataLayouts.num_threads(::ThisSubBlock{N}) where {N} = N % UInt32
 @inline DataLayouts.static_num_threads(::ThisSubBlock{N}) where {N} = N
 
-# A sub-block holds consecutive ranks of its block (or warp), so its ranks are remainders.
-# In a loop with a register cap, a sub-block reads its rank with an opaque instruction, so
-# that every statement of a fused column loop (e.g., in a FieldMatrixSolver) recomputes its
-# addresses instead of keeping them in registers. Other loops reuse ranks (e.g., in every
-# level of nested stencils).
+# A sub-block of a power of two threads holds consecutive ranks of its block (or warp), so
+# its ranks are remainders. Any other sub-block fills its block (see
+# max_subblock_launch_threads) and keeps the block's ranks. In a loop with a register cap, a
+# sub-block reads its rank with an opaque instruction. This makes every statement of a fused
+# column loop (e.g., in a FieldMatrixSolver) recompute its addresses instead of keeping them
+# in registers. Other loops reuse ranks (e.g., in every level of nested stencils).
 @inline function DataLayouts.thread_rank(::ThisSubBlock{N, <:Any, R}) where {N, R}
     N == THREADS_PER_WARP && !R && return CUDA.laneid() % UInt32
     rank =
@@ -193,20 +217,12 @@ register_cap(::Val{R}, _) where {R} = Int(R)
         LLVM.Interop.@asmcall("mov.u32 \$0, %tid.x;", "=r", true, UInt32, Tuple{}) +
         one(UInt32) :
         DataLayouts.thread_rank(N > THREADS_PER_WARP ? ThisBlock() : ThisWarp())
-    return rem(rank - one(rank), N % UInt32) + one(rank)
+    return ispow2(N) ? rem(rank - one(rank), N % UInt32) + one(rank) : rank
 end
 DataLayouts.with_register_cap(::ThisSubBlock{N, B}, ::Val{R}) where {N, B, R} =
     ThisSubBlock{N, B, R isa Integer}()
 @inline DataLayouts.synchronize(::ThisSubBlock{N}) where {N} =
     N > THREADS_PER_WARP ? DataLayouts.synchronize(ThisBlock()) : CUDA.sync_warp()
-
-@inline DataLayouts.partition(::ThisKernel) =
-    ThisSubBlock{MAX_SUBBLOCK_LAUNCH_THREADS}()
-@inline DataLayouts.is_subscope(::ThisBlock, ::ThisKernel) = true
-@inline DataLayouts.num_subscopes(::ThisBlock, ::ThisKernel) = CUDA.gridDim().x % UInt32
-@inline DataLayouts.subscope_rank(::ThisBlock, ::ThisKernel) = CUDA.blockIdx().x % UInt32
-
-@inline DataLayouts.is_subscope(::ThisSubBlock, ::ThisBlock) = true
 
 # Largest block that a slice loop assigning every slice to this subscope may be launched
 # with; the launch keeps every block to whole sub-blocks (see the granularity of
@@ -269,7 +285,7 @@ end
 # different warps, whose barriers (sync_warp) do not order each other's accesses. The bounds
 # check against the launched bytes holds when the level check passes, so it is skipped.
 @inline function DataLayouts.scoped_static_array(
-    scope::Union{ThisBlock, ThisSubBlock},
+    scope::ThisCooperativeGroup,
     ::Type{T},
     dims,
     ::Val{offset} = Val(0),
@@ -289,7 +305,7 @@ end
 # of a loop's buffers through a global constant (see slices_required_shared_memory).
 @inline buffer_alignment() = 32
 @inline aligned_buffer_bytes(bytes) = cld(bytes, buffer_alignment()) * buffer_alignment()
-@inline DataLayouts.scoped_buffer_bytes(::Union{ThisBlock, ThisSubBlock}, bytes) =
+@inline DataLayouts.scoped_buffer_bytes(::ThisCooperativeGroup, bytes) =
     aligned_buffer_bytes(bytes)
 
 # First byte of the region of a sub-block (the r-th in its block) in the block's dynamic
