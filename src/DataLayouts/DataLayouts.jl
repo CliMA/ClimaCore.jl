@@ -16,6 +16,7 @@ import ..Utilities: AutoBroadcaster, is_auto_broadcastable
 import ..Utilities:
     stable_view, unchecked_stable_view, unionall_type, replace_type_parameter
 import ..Utilities: safe_mapreduce, NoInit, linear_index_and_stride, UnitRangeSubArray
+import ..Utilities: dense_array_and_index
 import ..Utilities: fieldtype_vals, return_type, safe_eltype, unsafe_eltype
 import ..DebugOnly: call_post_op_callback, post_op_callback
 import ..slab, ..column, ..level

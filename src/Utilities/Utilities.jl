@@ -5,6 +5,7 @@ using UnrolledUtilities
 import Adapt
 import ForwardDiff
 import InteractiveUtils
+import StaticArrays
 
 """
     @noconsts f(args...) = ...
@@ -244,7 +245,7 @@ const UnitRangeSubArray{A} = SubArray{
     <:Any,
     <:Any,
     A,
-    <:Tuple{Vararg{AbstractUnitRange{Int}}},
+    <:Tuple{Vararg{Union{AbstractUnitRange{Int}, StaticArrays.SUnitRange}}},
 }
 
 # The offset along dimension d of the views stacked on an array (0 for the array itself).
@@ -252,7 +253,12 @@ const UnitRangeSubArray{A} = SubArray{
     first(array.indices[d]) - 1 + view_offset(parent(array), Val(d))
 @inline view_offset(array, ::Val) = 0
 
-dense_array_and_index(array::DenseArray, index) = (array, index)
+dense_array_and_index(
+    array::Union{DenseArray, StaticArrays.SArray, StaticArrays.MArray}, index,
+) = (array, index)
+# StaticArrays wraps its views of MArrays in SizedArrays.
+dense_array_and_index(array::StaticArrays.SizedArray, index) =
+    dense_array_and_index(parent(array), index)
 dense_array_and_index(array::UnitRangeSubArray, index) = dense_array_and_index(
     parent(array),
     unrolled_map(parent_coordinate, index, array.indices),
