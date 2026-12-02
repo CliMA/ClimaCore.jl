@@ -98,7 +98,7 @@ end
 
 reopen_spaces() = (;
     spaces()...,
-    # equal to `center` but a distinct object, so stored with `_2` suffixes
+    # equal to `center` but a distinct object, so stored in the same groups
     other_center = sphere_space(),
     masked = masked_space(),
 )
@@ -121,7 +121,6 @@ group_keys(file) = Dict(
     @test isfile(filename)
     stored_groups =
         InputOutput.HDF5Reader(reader -> group_keys(reader.file), filename, context)
-    @test "extruded_finite_difference_grid_2" in stored_groups["grids"]
 
     second_fields = map(Fields.local_geometry_field, reopen_spaces())
     Y2 = Fields.FieldVector(; c = second_fields.center, f = second_fields.face)
@@ -144,6 +143,9 @@ group_keys(file) = Dict(
                       parent(Fields.coordinate_field(field))
             end
         end
+        # equal spaces are stored in the same groups, and so read as one space
+        @test axes(InputOutput.read_field(reader, "first/other_center")) ===
+              axes(InputOutput.read_field(reader, "second/center"))
         masked = InputOutput.read_field(reader, "second/masked")
         @test parent(Spaces.get_mask(axes(masked)).is_active) ==
               parent(Spaces.get_mask(axes(second_fields.masked)).is_active)
@@ -174,6 +176,36 @@ group_keys(file) = Dict(
         @test group_keys(reader.file) == stored_groups
         @test !haskey(reader.file, "fields/mismatch")
         @test InputOutput.read_field(reader, "Y2") == Y2
+    end
+end
+
+@testset "Append grids that share a name in another order" begin
+    filename = new_filename()
+    write_spheres(prefix, quadratures) =
+        InputOutput.HDF5Writer(filename, context; overwrite = false) do writer
+            for n_quad_points in quadratures
+                # so that each grid, named "horizontal_grid", is on a new topology
+                Cache.clean_cache!()
+                space = cubed_sphere_space(; n_quad_points)
+                name = "$prefix$n_quad_points"
+                InputOutput.write!(writer, Fields.coordinate_field(space), name)
+            end
+        end
+    # Store grids with 3 points and 4 points
+    write_spheres("first", (3, 4))
+    stored_groups =
+        InputOutput.HDF5Reader(reader -> group_keys(reader.file), filename, context)
+    @test stored_groups["topologies"] == ["2d"]
+    # Order of writes shouldn't matter
+    write_spheres("reversed", (4, 3))
+    write_spheres("subset", (4,))
+    Cache.clean_cache!()
+    InputOutput.HDF5Reader(filename, context) do reader
+        @test group_keys(reader.file) == stored_groups
+        for prefix in ("first", "reversed", "subset")
+            space = axes(InputOutput.read_field(reader, "$(prefix)4"))
+            @test Spaces.quadrature_style(space) == Quadratures.GLL{4}()
+        end
     end
 end
 
