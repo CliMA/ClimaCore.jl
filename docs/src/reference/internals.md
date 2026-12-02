@@ -100,9 +100,7 @@ vertex_node_index
 ghost_vertices
 ghost_neighboring_elements
 dss_transform
-dss_transform!
 dss_untransform
-dss_untransform!
 ```
 
 ## Grids

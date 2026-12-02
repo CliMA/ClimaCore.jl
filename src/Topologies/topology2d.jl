@@ -698,7 +698,7 @@ function compute_ghost_send_recv_idx(topology::Topology2D, Nq)
         # send loop above), so buffer slot j holds the neighbour's j-th node.
         # `reversed` is the relative orientation of the two sides of the face,
         # so it maps the neighbour's j-th node onto ours -- the same pairing
-        # `dss_local!` applies to interior faces. Every mesh currently returns
+        # `dss_local_in_place!` applies to interior faces. Every mesh currently returns
         # `reversed = true`; reading the flag keeps the two paths consistent
         # rather than relying on that.
         prange = perimeter_face_indices(face, nfacedof, reversed)

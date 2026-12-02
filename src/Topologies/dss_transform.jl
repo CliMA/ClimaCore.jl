@@ -27,6 +27,12 @@ Base.@propagate_inbounds dss_transform(
 Base.@propagate_inbounds dss_transform(
     arg,
     local_geometry::Nothing,
+    weight,
+    I,
+) = arg[I] * weight[CartesianIndex(1, Base.tail(Tuple(I))...)]
+Base.@propagate_inbounds dss_transform(
+    arg,
+    local_geometry::Nothing,
     weight::Nothing,
     I,
 ) = arg[I]
