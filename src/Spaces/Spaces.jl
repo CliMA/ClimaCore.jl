@@ -50,6 +50,7 @@ import ..Grids:
 
 import ClimaComms
 using StaticArrays, ForwardDiff, LinearAlgebra, Adapt
+using UnrolledUtilities
 
 """
     AbstractSpace
