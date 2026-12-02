@@ -1,46 +1,52 @@
 """
-    DSSBuffer{T, G, D, A, B, O, VI}
+    DSSBuffer{T, G, D, A, B, O}
 
 Buffers and index maps for the direct stiffness summation (DSS) of one data layout
 with element type `T` on a [`Topology2D`](@ref). Construct with
 `create_dss_buffer(data, topology, local_geometry = nothing, dss_weights = nothing)`,
 or several at once, sharing one exchange, with [`create_dss_buffers`](@ref).
 
+A ghost node is a node shared with other processes: the representative node of a
+ghost vertex, or a node of a ghost face. A buffer stores values only at its ghost
+nodes, which are numbered by the order of their elements and perimeter nodes. On a
+single process, a buffer has no ghost nodes.
+
 # Fields
 
   - `graph_context`: `ClimaComms` graph context for communication.
-  - `perimeter_data`: `DataLayout` holding the (transformed) values at the perimeter
-    nodes of each element.
+  - `ghost_data`: `DataLayout` with one element per ghost node, which holds the
+    transformed and weighted values at that node (see [`dss_transform`](@ref)). For
+    a ghost vertex, they are summed over its local nodes. The values that other
+    processes send are then added to them.
   - `send_data`: Send buffer, an `AbstractVector{FT}`.
   - `recv_data`: Receive buffer, an `AbstractVector{FT}`.
-  - `send_buf_idx`: `(h, p)` perimeter location of each send-buffer row.
-  - `recv_buf_idx`: `(h, p)` perimeter location of each receive-buffer row, on the
-    host; the device reduction uses the `recv_target_*` fields instead.
+  - `send_nodes`: Ghost node of each send-buffer row.
+  - `recv_nodes`: Ghost node of each receive-buffer row, on the host. The device
+    reduction uses `recv_node_offset` and `recv_node_rows` instead.
   - `buf_offset`: Offset (0-based) of each row in `send_data` and in `recv_data`.
-    A row holds the values at all levels of one perimeter node; the send and receive
+    A row holds the values at all levels of one ghost node. The send and receive
     rows of each neighbor have the same layout.
-  - `recv_target_idx`: `(h, p)` of each distinct perimeter node that receives data.
-  - `recv_target_offset`: Offsets into `recv_target_rows`, one per receiving node
-    plus one, in compressed sparse row (CSR) form.
-  - `recv_target_rows`: Receive-buffer rows grouped by receiving node, in ascending
-    order within each group, so that the device reduction adds them in the order of
-    the CPU loop.
-  - `internal_elems`: Local elements (`lidx`) that touch no ghost element.
-  - `perimeter_elems`: Local elements (`lidx`) on the process boundary.
+  - `recv_node_offset`: Offsets into `recv_node_rows`, one per ghost node plus one,
+    in compressed sparse row (CSR) form.
+  - `recv_node_rows`: Receive-buffer rows grouped by ghost node, in ascending order
+    within each group, so that the device reduction adds them in the order of the
+    CPU loop.
+  - `ghost_vertex_nodes`: Ghost node of the representative of each ghost vertex.
+  - `ghost_face_nodes`: Matrix whose rows are the ghost node, the element `h`, and
+    the perimeter node `p` of each node of a ghost face.
 """
-struct DSSBuffer{T, G, D, A, B, O, VI}
+struct DSSBuffer{T, G, D, A, B, O}
     graph_context::G
-    perimeter_data::D
+    ghost_data::D
     send_data::A
     recv_data::A
-    send_buf_idx::B
-    recv_buf_idx::Matrix{Int}
+    send_nodes::O
+    recv_nodes::Vector{Int}
     buf_offset::O
-    recv_target_idx::B
-    recv_target_offset::O
-    recv_target_rows::O
-    internal_elems::VI
-    perimeter_elems::VI
+    recv_node_offset::O
+    recv_node_rows::O
+    ghost_vertex_nodes::O
+    ghost_face_nodes::B
 end
 
 """
@@ -86,9 +92,8 @@ function create_dss_buffers(specs::Tuple)
     topology = specs[1][2]
     context = ClimaComms.context(topology)
     DA = ClimaComms.array_type(topology)
-    layouts = map(spec -> dss_perimeter_layout(spec...), specs)
-    # Types are not captured by the closures below or stored in `layouts`:
-    # inference only knows such a type as a `DataType` or `UnionAll`.
+    # The closures below capture no types, since inference only knows a captured type as a
+    # `DataType` or `UnionAll`.
     FT = eltype(parent(specs[1][1]))
     for (data, other, _, _) in specs
         eltype(parent(data)) == FT || error(
@@ -104,35 +109,57 @@ function create_dss_buffers(specs::Tuple)
         # captures and that is assigned twice is boxed, which defeats inference.
         singleton_context = ClimaComms.SingletonGraphContext(context)
         empty_data = FT[]
-        # internal_elems and perimeter_elems are indexed by the DSS kernels, so
-        # they must be device arrays (as in the multi-process branch below); the
-        # host send/recv buffer indices are only used off-device and stay host.
-        return map(layouts, specs) do layout, (data, topology, _, _)
-            to_device = ClimaComms.array_type(topology)
-            DSSBuffer{eltype(data)}(
+        return map(specs) do spec
+            DSSBuffer{eltype(spec[1])}(
                 singleton_context,
-                layout.perimeter_data,
+                dss_ghost_data(spec..., 0),
                 empty_data,
                 empty_data,
-                zeros(Int, 0, 2),
-                zeros(Int, 0, 2),
                 Int[],
-                zeros(Int, 0, 2),
+                Int[],
+                Int[],
                 [1],
                 Int[],
-                to_device(collect(Base.OneTo(nelems(topology)))),
-                to_device(Int[]),
+                Int[],
+                zeros(Int, 0, 3),
             )
         end
     end
     neighbor_pids = topology.neighbor_pids
+    # The ghost nodes of each buffer are the distinct perimeter nodes `(h, p)` of its receive
+    # rows, in ascending order. The send rows and the representative nodes of ghost vertices
+    # are among them.
+    node_maps = map(specs) do (data, topology, _, _)
+        send_buf_idx, recv_buf_idx = compute_ghost_send_recv_idx(topology, size(data, 2))
+        nodes, recv_node_offset, recv_node_rows = recv_targets(recv_buf_idx)
+        node_index = Dict((nodes[n, 1], nodes[n, 2]) => n for n in axes(nodes, 1))
+        node((h, p)) = node_index[(h, p)]
+        ghost_vertex_nodes = map(Array(topology.repr_ghost_vertex)) do (h, vert)
+            node((h, perimeter_vertex_node_index(vert)))
+        end
+        # Perimeter nodes 1 to 4 are vertices, so the others are nodes of ghost faces.
+        face_nodes = filter(n -> nodes[n, 2] > 4, axes(nodes, 1))
+        (;
+            send_nodes = map(node, eachrow(send_buf_idx)),
+            recv_nodes = map(node, eachrow(recv_buf_idx)),
+            recv_node_offset,
+            recv_node_rows,
+            ghost_vertex_nodes,
+            ghost_face_nodes = [face_nodes nodes[face_nodes, :]],
+        )
+    end
+    ghost_datas = map(specs, node_maps) do spec, maps
+        dss_ghost_data(spec..., length(maps.recv_node_offset) - 1)
+    end
     # Rows per neighbor and row width (values per row) of each buffer. Each
     # neighbor's segment holds the rows of the first buffer, then of the second...
-    rows_per_neighbor = map(layouts, specs) do layout, (_, topology, _, _)
+    rows_per_neighbor = map(specs) do (data, topology, _, _)
         topology.comm_vertex_lengths .+
-        topology.comm_face_lengths .* (layout.Nij - 2)
+        topology.comm_face_lengths .* (size(data, 2) - 2)
     end
-    row_widths = map(layout -> layout.Nv * layout.Nf, layouts)
+    row_widths = map(ghost_datas) do ghost_data
+        DataLayouts.nlevels(ghost_data) * DataLayouts.ncomponents(ghost_data)
+    end
     field_lengths = map((rows, width) -> rows .* width, rows_per_neighbor, row_widths)
     buffer_lengths = sum(field_lengths)
     segment_starts = cumsum(buffer_lengths) .- buffer_lengths
@@ -152,86 +179,83 @@ function create_dss_buffers(specs::Tuple)
         segment_starts .+ sum(field_lengths[1:(f - 1)]; init = zero(segment_starts))
     end
     return map(
-        layouts,
+        ghost_datas,
         specs,
+        node_maps,
         rows_per_neighbor,
         row_widths,
         field_starts,
-    ) do layout, (data, topology, _, _), rows, row_width, starts
+    ) do ghost_data, (data, topology, _, _), maps, rows, row_width, starts
         to_device = ClimaComms.array_type(topology)
-        send_buf_idx, recv_buf_idx = compute_ghost_send_recv_idx(topology, layout.Nij)
         # Row r of neighbor k is at starts[k] + (r - first row of k) * row_width.
         buf_offset = Vector{Int}(undef, sum(rows))
         row = 0
         for (start, nrows) in zip(starts, rows), r in 1:nrows
             buf_offset[row += 1] = start + (r - 1) * row_width
         end
-        targets, target_offset, target_rows = recv_targets(recv_buf_idx)
         DSSBuffer{eltype(data)}(
             graph_context,
-            layout.perimeter_data,
+            ghost_data,
             send_data,
             recv_data,
-            to_device(send_buf_idx),
-            recv_buf_idx,
+            to_device(maps.send_nodes),
+            maps.recv_nodes,
             to_device(buf_offset),
-            to_device(targets),
-            to_device(target_offset),
-            to_device(target_rows),
-            to_device(topology.internal_elems),
-            to_device(topology.perimeter_elems),
+            to_device(maps.recv_node_offset),
+            to_device(maps.recv_node_rows),
+            to_device(maps.ghost_vertex_nodes),
+            to_device(maps.ghost_face_nodes),
         )
     end
 end
 
 DSSBuffer{T}(
     graph_context::G,
-    perimeter_data::D,
+    ghost_data::D,
     send_data::A,
     recv_data::A,
-    send_buf_idx::B,
-    recv_buf_idx::Matrix{Int},
+    send_nodes::O,
+    recv_nodes::Vector{Int},
     buf_offset::O,
-    recv_target_idx::B,
-    recv_target_offset::O,
-    recv_target_rows::O,
-    internal_elems::VI,
-    perimeter_elems::VI,
-) where {T, G, D, A, B, O, VI} = DSSBuffer{T, G, D, A, B, O, VI}(
+    recv_node_offset::O,
+    recv_node_rows::O,
+    ghost_vertex_nodes::O,
+    ghost_face_nodes::B,
+) where {T, G, D, A, B, O} = DSSBuffer{T, G, D, A, B, O}(
     graph_context,
-    perimeter_data,
+    ghost_data,
     send_data,
     recv_data,
-    send_buf_idx,
-    recv_buf_idx,
+    send_nodes,
+    recv_nodes,
     buf_offset,
-    recv_target_idx,
-    recv_target_offset,
-    recv_target_rows,
-    internal_elems,
-    perimeter_elems,
+    recv_node_offset,
+    recv_node_rows,
+    ghost_vertex_nodes,
+    ghost_face_nodes,
 )
 
-# Perimeter storage and sizes for the DSS of `data`; the perimeter data has the
-# element type of `dss_transform` applied to `data`.
-function dss_perimeter_layout(
+# Ghost data with `nnodes` ghost nodes for the DSS of `data` (see DSSBuffer). Its element
+# type is that of `dss_transform` applied to `data`. Its count of elements is not a type
+# parameter, since the number of ghost nodes differs between processes.
+function dss_ghost_data(
     data::DataLayouts.VIJHWithF,
     topology::Topology2D,
-    local_geometry = nothing,
-    dss_weights = nothing,
+    local_geometry,
+    dss_weights,
+    nnodes,
 )
     DA = ClimaComms.array_type(topology)
-    (Nv, Nij, _, Nh) = size(data)
-    Np = length(Perimeter2D(Nij))
     FT = eltype(parent(data))
     data_type = eltype(Base.broadcastable(data))
     W = isnothing(dss_weights) ? Nothing : eltype(dss_weights)
     T =
         isnothing(local_geometry) ? data_type :
         return_type(dss_transform, Tuple{data_type, eltype(local_geometry), W})
-    Nf = DataLayouts.num_basetypes(FT, T)
-    perimeter_data = DataLayouts.layout_constructor(data, T; Ni = Np, Nj = 1)(DA{FT}, Nh)
-    return (; Nv, Nij, Nf, perimeter_data)
+    return DataLayouts.layout_constructor(data, T; Ni = 1, Nj = 1, Nh = nothing)(
+        DA{FT},
+        nnodes,
+    )
 end
 
 """
@@ -255,256 +279,142 @@ end
 Base.eltype(::DSSBuffer{T}) where {T} = T
 
 """
-    dss_transform!(device, dss_buffer, data, local_geometry, dss_weights, perimeter, localelems)
+    dss_local_in_place!(device, data, topology, local_geometry, dss_weights)
 
-Transform vectors in `data` from covariant/contravariant axes to physical axes,
-weight the data at perimeter nodes, and store the result in
-`dss_buffer.perimeter_data`.
+Perform the DSS of `data` in place at the nodes of the local vertices and interior faces of
+`topology`. At each such node, the values are transformed and weighted (see
+[`dss_transform`](@ref)), summed, and transformed back (see [`dss_untransform`](@ref)). This
+takes one pass and no DSS buffer, as `dss_1d!` does for an `IntervalTopology`.
+[`dss_transform_ghost!`](@ref) and [`dss_untransform_ghost!`](@ref) handle the nodes of
+ghost vertices and faces. The nodes on the boundary faces of a non-periodic domain keep
+their values.
 
-# Arguments
-
-  - `dss_buffer`: [`DSSBuffer`](@ref) created by `create_dss_buffer` for `data`.
-  - `data`: Field data.
-  - `local_geometry`: Local metric information at each node.
-  - `dss_weights`: DSS weights of the horizontal space.
-  - `perimeter`: Perimeter iterator.
-  - `localelems`: Local elements on which to perform the transformation.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
+Part of [`ClimaCore.Spaces.weighted_dss!`](@ref) and [`dss!`](@ref).
 """
-dss_transform!(
-    device::ClimaComms.AbstractDevice,
-    (; perimeter_data)::DSSBuffer,
-    data::DataLayouts.VIJHWithF,
-    local_geometry::DataLayouts.VIJHWithF,
-    dss_weights::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-    localelems,
-) =
-    dss_transform!(
-        device,
-        perimeter_data,
-        Base.broadcastable(data),
-        perimeter,
-        local_geometry,
-        dss_weights,
-        localelems,
-    )
-
-dss_transform!(
-    ::ClimaComms.AbstractCPUDevice,
-    perimeter_data::DataLayouts.VIJHWithF,
-    data::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-    local_geometry::DataLayouts.VIJHWithF,
-    dss_weights::DataLayouts.VIJHWithF,
-    localelems,
-) =
-    @inbounds for h in localelems, (p, (i, j)) in enumerate(perimeter), v in axes(data, 1)
-        # dss_weights only vary in the horizontal, so their level index is 1
-        perimeter_data[v, p, 1, h] = dss_transform(
-            data[v, i, j, h],
-            local_geometry[v, i, j, h],
-            dss_weights[1, i, j, h],
-        )
-    end
-
-"""
-    dss_untransform!(device, dss_buffer, data, local_geometry, perimeter, localelems)
-
-Transform physical vectors in `dss_buffer.perimeter_data` back to their original
-covariant/contravariant axes, and store the result in `data`.
-
-# Arguments
-
-  - `dss_buffer`: [`DSSBuffer`](@ref) created by `create_dss_buffer` for `data`.
-  - `data`: Field data.
-  - `local_geometry`: Local metric information at each node.
-  - `perimeter`: Perimeter iterator.
-  - `localelems`: Local elements on which to perform the transformation.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
-"""
-dss_untransform!(
-    device::ClimaComms.AbstractDevice,
-    (; perimeter_data)::DSSBuffer,
-    data::DataLayouts.VIJHWithF,
-    local_geometry::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-    localelems,
-) =
-    dss_untransform!(
-        device,
-        perimeter_data,
-        Base.broadcastable(data),
-        local_geometry,
-        perimeter,
-        localelems,
-    )
-
-dss_untransform!(
-    ::ClimaComms.AbstractCPUDevice,
-    perimeter_data::DataLayouts.VIJHWithF,
-    data::DataLayouts.VIJHWithF,
-    local_geometry::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-    localelems,
-) =
-    @inbounds for h in localelems, (p, (i, j)) in enumerate(perimeter), v in axes(data, 1)
-        data[v, i, j, h] = dss_untransform(
-            eltype(data),
-            perimeter_data[v, p, 1, h],
-            local_geometry[v, i, j, h],
-        )
-    end
-
-"""
-    dss_load_perimeter_data!(device, dss_buffer, data, perimeter)
-
-Copy the values of `data` at the element-perimeter nodes given by `perimeter` into
-`dss_buffer.perimeter_data`. This is the first phase of a DSS operation; the
-untransformed counterpart of `dss_transform!`, used when `data` needs no local
-geometry transformation.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref); see also [`DSSBuffer`](@ref).
-"""
-dss_load_perimeter_data!(
-    ::ClimaComms.AbstractCPUDevice,
-    (; perimeter_data)::DSSBuffer,
-    data::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-) =
-    @inbounds for index in CartesianIndices(perimeter_data)
-        (v, p, _, h) = index.I
-        (i, j) = perimeter[p]
-        perimeter_data[v, p, 1, h] = data[v, i, j, h]
-    end
-
-"""
-    dss_unload_perimeter_data!(device, data, dss_buffer, perimeter)
-
-Copy the summed values in `dss_buffer.perimeter_data` back into `data` at the
-element-perimeter nodes given by `perimeter`. This is the final phase of a DSS
-operation; the untransformed counterpart of `dss_untransform!`, used when `data`
-needs no local geometry transformation.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref); see also [`DSSBuffer`](@ref).
-"""
-dss_unload_perimeter_data!(
+function dss_local_in_place!(
     ::ClimaComms.AbstractCPUDevice,
     data::DataLayouts.VIJHWithF,
-    (; perimeter_data)::DSSBuffer,
-    perimeter::Perimeter2D,
-) =
-    @inbounds for index in CartesianIndices(perimeter_data)
-        (v, p, _, h) = index.I
-        (i, j) = perimeter[p]
-        data[v, i, j, h] = perimeter_data[v, p, 1, h]
-    end
-
-"""
-    dss_local!(device, perimeter_data, perimeter, topology)
-
-Perform DSS on the local vertices and interior faces of `topology`: the values in
-`perimeter_data` at nodes shared between local elements are replaced by their sum.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
-"""
-function dss_local!(
-    ::ClimaComms.AbstractCPUDevice,
-    perimeter_data::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
     topology::Topology2D,
+    local_geometry,
+    dss_weights,
 )
-    @inbounds for vertex in local_vertices(topology), v in axes(perimeter_data, 1)
-        # Accumulate in a loop instead of calling sum with a closure, since the
-        # empty-collection error path of sum contains a runtime dispatch.
-        sum_data = zero(eltype(perimeter_data))
-        for (h, vert) in vertex
-            p = perimeter_vertex_node_index(vert)
-            sum_data += perimeter_data[v, p, 1, h]
+    T = eltype(data)
+    perimeter = Perimeter2D(size(data, 2))
+    (; local_vertices, local_vertex_offset) = topology
+    @inbounds for vertex_index in 1:(length(local_vertex_offset) - 1), v in axes(data, 1)
+        offsets =
+            local_vertex_offset[vertex_index]:(local_vertex_offset[vertex_index + 1] - 1)
+        I = vertex_data_index(perimeter, local_vertices[first(offsets)], v)
+        sum_data = dss_transform(data, local_geometry, dss_weights, I)
+        for offset in offsets[2:end]
+            I = vertex_data_index(perimeter, local_vertices[offset], v)
+            sum_data += dss_transform(data, local_geometry, dss_weights, I)
         end
-        for (h, vert) in vertex
-            p = perimeter_vertex_node_index(vert)
-            perimeter_data[v, p, 1, h] = sum_data
+        for offset in offsets
+            I = vertex_data_index(perimeter, local_vertices[offset], v)
+            data[I] = dss_untransform(T, sum_data, local_geometry, I)
         end
     end
+    nfacedof = length(perimeter) ÷ 4 - 1
     @inbounds for (h1, face1, h2, face2, reversed) in interior_faces(topology)
-        nfacedof = length(perimeter) ÷ 4 - 1
         pr1 = perimeter_face_indices(face1, nfacedof, false)
         pr2 = perimeter_face_indices(face2, nfacedof, reversed)
-        for (p1, p2) in zip(pr1, pr2), v in axes(perimeter_data, 1)
-            sum_data = perimeter_data[v, p1, 1, h1] + perimeter_data[v, p2, 1, h2]
-            perimeter_data[v, p1, 1, h1] = sum_data
-            perimeter_data[v, p2, 1, h2] = sum_data
+        for (p1, p2) in zip(pr1, pr2), v in axes(data, 1)
+            I1 = CartesianIndex(v, perimeter[p1]..., h1)
+            I2 = CartesianIndex(v, perimeter[p2]..., h2)
+            sum_data =
+                dss_transform(data, local_geometry, dss_weights, I1) +
+                dss_transform(data, local_geometry, dss_weights, I2)
+            data[I1] = dss_untransform(T, sum_data, local_geometry, I1)
+            data[I2] = dss_untransform(T, sum_data, local_geometry, I2)
         end
     end
 end
 
 """
-    dss_local_ghost!(device, perimeter_data, perimeter, topology)
+    dss_transform_ghost!(device, dss_buffer, data, topology, local_geometry, dss_weights)
 
-Compute the "local" part of the ghost-vertex DSS: for each unique ghost vertex, sum
-the values of all its local vertices and store the sum at each of those local vertex
-locations in `perimeter_data`.
+Transform and weight the values of `data` at the ghost nodes of `dss_buffer` (see
+[`dss_transform`](@ref)), and store them in `dss_buffer.ghost_data`. For each ghost vertex,
+the sum over its local nodes is stored at its representative node. The send buffer is
+loaded from these values, and the receive buffer is added to them.
 
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
+Part of [`ClimaCore.Spaces.weighted_dss!`](@ref) and [`dss!`](@ref).
 """
-dss_local_ghost!(
+function dss_transform_ghost!(
     ::ClimaComms.AbstractCPUDevice,
-    perimeter_data::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
+    (; ghost_data, ghost_vertex_nodes, ghost_face_nodes)::DSSBuffer,
+    data::DataLayouts.VIJHWithF,
     topology::Topology2D,
-) =
-    @inbounds for vertex in ghost_vertices(topology), v in axes(perimeter_data, 1)
-        # Accumulate in a loop instead of calling sum with a closure, since the
-        # empty-collection error path of sum contains a runtime dispatch.
-        sum_data = zero(eltype(perimeter_data))
-        for (isghost, h, vert) in vertex
+    local_geometry,
+    dss_weights,
+)
+    perimeter = Perimeter2D(size(data, 2))
+    (; ghost_vertices, ghost_vertex_offset) = topology
+    @inbounds for vertex_index in 1:(length(ghost_vertex_offset) - 1), v in axes(data, 1)
+        sum_data = zero(eltype(ghost_data))
+        for offset in
+            ghost_vertex_offset[vertex_index]:(ghost_vertex_offset[vertex_index + 1] - 1)
+
+            (isghost, h, vert) = ghost_vertices[offset]
             isghost && continue
-            p = perimeter_vertex_node_index(vert)
-            sum_data += perimeter_data[v, p, 1, h]
+            I = vertex_data_index(perimeter, (h, vert), v)
+            sum_data += dss_transform(data, local_geometry, dss_weights, I)
         end
-        for (isghost, h, vert) in vertex
+        ghost_data[v, 1, 1, ghost_vertex_nodes[vertex_index]] = sum_data
+    end
+    @inbounds for (node, h, p) in eachrow(ghost_face_nodes), v in axes(data, 1)
+        I = CartesianIndex(v, perimeter[p]..., h)
+        ghost_data[v, 1, 1, node] = dss_transform(data, local_geometry, dss_weights, I)
+    end
+end
+
+"""
+    dss_untransform_ghost!(device, dss_buffer, data, topology, local_geometry)
+
+Transform the sums in `dss_buffer.ghost_data` back (see [`dss_untransform`](@ref)) and store
+them in `data`. The sum at the representative node of each ghost vertex goes to every local
+node of that vertex. The sum at each node of a ghost face goes to that node.
+
+Part of [`ClimaCore.Spaces.weighted_dss!`](@ref) and [`dss!`](@ref).
+"""
+function dss_untransform_ghost!(
+    ::ClimaComms.AbstractCPUDevice,
+    (; ghost_data, ghost_vertex_nodes, ghost_face_nodes)::DSSBuffer,
+    data::DataLayouts.VIJHWithF,
+    topology::Topology2D,
+    local_geometry,
+)
+    T = eltype(data)
+    perimeter = Perimeter2D(size(data, 2))
+    (; ghost_vertices, ghost_vertex_offset) = topology
+    @inbounds for vertex_index in 1:(length(ghost_vertex_offset) - 1), v in axes(data, 1)
+        sum_data = ghost_data[v, 1, 1, ghost_vertex_nodes[vertex_index]]
+        for offset in
+            ghost_vertex_offset[vertex_index]:(ghost_vertex_offset[vertex_index + 1] - 1)
+
+            (isghost, h, vert) = ghost_vertices[offset]
             isghost && continue
-            p = perimeter_vertex_node_index(vert)
-            perimeter_data[v, p, 1, h] = sum_data
+            I = vertex_data_index(perimeter, (h, vert), v)
+            data[I] = dss_untransform(T, sum_data, local_geometry, I)
         end
     end
-
-"""
-    dss_ghost!(device, perimeter_data, perimeter, topology)
-
-Set the value in `perimeter_data` of all local vertices of each unique ghost vertex
-to that of the representative vertex.
-
-Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
-"""
-dss_ghost!(
-    ::ClimaComms.AbstractCPUDevice,
-    perimeter_data::DataLayouts.VIJHWithF,
-    perimeter::Perimeter2D,
-    topology::Topology2D,
-) =
-    @inbounds for (vertex_index, vertex) in enumerate(ghost_vertices(topology))
-        h_result, vert_result = topology.repr_ghost_vertex[vertex_index]
-        p_result = perimeter_vertex_node_index(vert_result)
-        for v in axes(perimeter_data, 1)
-            result = perimeter_data[v, p_result, 1, h_result]
-            for (isghost, h, vert) in vertex
-                isghost && continue
-                p = perimeter_vertex_node_index(vert)
-                perimeter_data[v, p, 1, h] = result
-            end
-        end
+    @inbounds for (node, h, p) in eachrow(ghost_face_nodes), v in axes(data, 1)
+        I = CartesianIndex(v, perimeter[p]..., h)
+        data[I] = dss_untransform(T, ghost_data[v, 1, 1, node], local_geometry, I)
     end
+end
+
+# The data index of vertex `vert` of element `h` at level `v`.
+Base.@propagate_inbounds vertex_data_index(perimeter, (h, vert), v) =
+    CartesianIndex(v, perimeter[perimeter_vertex_node_index(vert)]..., h)
 
 """
     fill_send_buffer!(device, dss_buffer)
 
-Load the send buffer of `dss_buffer` from its `perimeter_data`. For unique ghost
-vertices, only the representative vertices, which hold the result of the "ghost
-local" DSS, are loaded.
+Load the send buffer of `dss_buffer` from its `ghost_data`. Of each unique ghost vertex,
+only the representative vertex is loaded. It holds the sum over the local nodes of that
+vertex.
 
 On a GPU, the copy is only enqueued. `ClimaComms.start` synchronizes the device
 before it posts the sends, so a multi-field DSS fills all send buffers before one
@@ -514,38 +424,34 @@ Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
 """
 function fill_send_buffer!(
     ::ClimaComms.AbstractCPUDevice,
-    (; perimeter_data, send_data, send_buf_idx, buf_offset)::DSSBuffer,
+    (; ghost_data, send_data, send_nodes, buf_offset)::DSSBuffer,
 )
-    Nf = DataLayouts.ncomponents(perimeter_data)
-    @inbounds for (row, (h, p)) in enumerate(eachrow(send_buf_idx)),
-        v in axes(perimeter_data, 1)
-
+    Nf = DataLayouts.ncomponents(ghost_data)
+    @inbounds for (row, node) in enumerate(send_nodes), v in axes(ghost_data, 1)
         buffer_index = buf_offset[row] + (v - 1) * Nf + 1
-        DataLayouts.set_struct!(send_data, perimeter_data[v, p, 1, h], buffer_index, Val(1))
+        DataLayouts.set_struct!(send_data, ghost_data[v, 1, 1, node], buffer_index, Val(1))
     end
 end
 
 """
     load_from_recv_buffer!(device, dss_buffer)
 
-Add the data in the receive buffer of `dss_buffer` to the corresponding locations
-in its `perimeter_data`. For ghost vertices, the data is added only to the
-representative vertices; `dss_ghost!` then scatters the values to the other local
-vertices of each unique ghost vertex.
+Add the data in the receive buffer of `dss_buffer` to the corresponding ghost nodes in its
+`ghost_data`. For ghost vertices, the data is added only to the representative vertices.
+[`dss_untransform_ghost!`](@ref) then stores the sums at every local vertex of each unique
+ghost vertex.
 
 Part of [`ClimaCore.Spaces.weighted_dss!`](@ref).
 """
 function load_from_recv_buffer!(
     ::ClimaComms.AbstractCPUDevice,
-    (; perimeter_data, recv_data, recv_buf_idx, buf_offset)::DSSBuffer,
+    (; ghost_data, recv_data, recv_nodes, buf_offset)::DSSBuffer,
 )
-    T = eltype(perimeter_data)
-    Nf = DataLayouts.ncomponents(perimeter_data)
-    @inbounds for (row, (h, p)) in enumerate(eachrow(recv_buf_idx)),
-        v in axes(perimeter_data, 1)
-
+    T = eltype(ghost_data)
+    Nf = DataLayouts.ncomponents(ghost_data)
+    @inbounds for (row, node) in enumerate(recv_nodes), v in axes(ghost_data, 1)
         buffer_index = buf_offset[row] + (v - 1) * Nf + 1
-        perimeter_data[v, p, 1, h] +=
+        ghost_data[v, 1, 1, node] +=
             DataLayouts.get_struct(recv_data, T, buffer_index, Val(1))
     end
 end
@@ -565,27 +471,16 @@ end
 function dss!(data::DataLayouts.VIJHWithF, topology::Topology2D)
     sizeof(eltype(data)) > 0 || return nothing
     device = ClimaComms.device(topology)
-    perimeter = Perimeter2D(size(data, 2))
-    # create dss buffer
     dss_buffer = create_dss_buffer(data, topology)
-    # load perimeter data from data
-    dss_load_perimeter_data!(device, dss_buffer, data, perimeter)
-    # compute local dss for ghost dof
-    dss_local_ghost!(device, dss_buffer.perimeter_data, perimeter, topology)
-    # load send buffer
+    data = Base.broadcastable(data)
+    dss_transform_ghost!(device, dss_buffer, data, topology, nothing, nothing)
     fill_send_buffer!(device, dss_buffer)
     # initiate communication (this synchronizes the device)
     ClimaComms.start(dss_buffer.graph_context)
-    # compute local dss
-    dss_local!(device, dss_buffer.perimeter_data, perimeter, topology)
-    # finish communication
+    dss_local_in_place!(device, data, topology, nothing, nothing)
     ClimaComms.finish(dss_buffer.graph_context)
-    # load from receive buffer
     load_from_recv_buffer!(device, dss_buffer)
-    # finish dss computation for ghost dof
-    dss_ghost!(device, dss_buffer.perimeter_data, perimeter, topology)
-    # load perimeter_data into data
-    dss_unload_perimeter_data!(device, data, dss_buffer, perimeter)
+    dss_untransform_ghost!(device, dss_buffer, data, topology, nothing)
     return nothing
 end
 

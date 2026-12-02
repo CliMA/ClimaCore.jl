@@ -466,7 +466,7 @@ end
     mesh = Meshes.RectilinearMesh(domain, n1, n2)
     grid_topology = Topologies.Topology2D(context, mesh)
     space = Spaces.SpectralElementSpace2D(grid_topology, quad)
-    perimeter = Spaces.perimeter(space)
+    perimeter = Topologies.Perimeter2D(Nq)
     @test Spaces.local_geometry_type(typeof(space)) <: Geometry.LocalGeometry
 
 

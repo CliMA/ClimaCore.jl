@@ -4,6 +4,9 @@ ClimaCore.jl Release Notes
 main
 -------
 
+v1.2.0
+-------
+
 - ![][badge-✨feature/enhancement] `Operators` adds metric-free difference
   operators (`FaceDifferenceF2C`, `CenterDifferenceC2F`), a stretched-grid
   third-order upwind reconstruction (`Upwind3rdOrderFaceIncrementC2F`), and the
@@ -43,6 +46,31 @@ main
   holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
   faces. Fewer warps of each block are then idle, and more blocks fit on each
   multiprocessor.
+- ![][badge-🚀performance] On 2D spaces, `Spaces.weighted_dss!` and
+  `Topologies.dss!` compute the DSS at the nodes of local vertices and interior
+  faces in place, in one pass, as on 1D spaces
+  (`Topologies.dss_local_in_place!`). The values at each shared node are
+  transformed, summed in the same order as before, and transformed back. Only
+  the nodes shared with other processes (the ghost nodes) go through the DSS
+  buffer (`Topologies.dss_transform_ghost!` and
+  `Topologies.dss_untransform_ghost!`). The buffer stores values only at these
+  nodes, so it stores none on a single process. Results are unchanged with one
+  exception: the weighted DSS leaves the values on the boundary faces of a
+  non-periodic domain as they are. It used to transform them and transform them
+  back, which could change vectors by roundoff. The weighted DSS of scalars, and
+  of Tuples and NamedTuples that hold no vectors, reads no local geometry.
+- ![][badge-💥breaking] The internal DSS phase functions that the one-pass DSS
+  replaces are removed (`Topologies.dss_transform!`, `dss_untransform!`,
+  `dss_load_perimeter_data!`, `dss_unload_perimeter_data!`, `dss_local!`,
+  `dss_local_ghost!`, and `dss_ghost!`). So are `Spaces.perimeter` and the
+  `internal_elems` and `perimeter_elems` fields of `Topologies.Topology2D`.
+  Besides its graph context and its send and receive buffers, the fields of
+  `Topologies.DSSBuffer` are `ghost_data`, `send_nodes`, `recv_nodes`,
+  `buf_offset`, `recv_node_offset`, `recv_node_rows`, `ghost_vertex_nodes`, and
+  `ghost_face_nodes`. `Topologies.DSSBuffer` also has one type parameter less.
+  Code that called the removed functions to avoid loading the local geometry can
+  call `Spaces.weighted_dss!` instead. Without a DSS buffer, the weighted DSS
+  throws an `ArgumentError` on a space that shares nodes with other processes.
 
 v1.1.0
 -------
