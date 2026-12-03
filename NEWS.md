@@ -4,6 +4,44 @@ ClimaCore.jl Release Notes
 main
 -------
 
+v1.1.0
+-------
+
+- ![][badge-✨feature/enhancement] `Spaces.create_dss_buffer(field1, field2, ...)`
+  returns a `Topologies.MultiDSSBuffer`, whose per-field buffers share one send
+  buffer, one receive buffer, and one graph context, so that
+  `Spaces.weighted_dss!((field1, field2) => buffer)` and the three-phase
+  functions (`weighted_dss_start!`, `weighted_dss_internal!`,
+  `weighted_dss_ghost!`) post one message per neighboring process for all
+  fields. `Spaces.weighted_dss!(Y, buffer)` accepts a `FieldVector` with such a
+  buffer. The fields must share the communications context, the neighboring
+  processes, and the floating-point type. `DSSBuffer` has new fields
+  (`buf_offset`, `recv_target_idx`, `recv_target_offset`, `recv_target_rows`)
+  and one more type parameter, and its `recv_buf_idx` is a host `Matrix{Int}`.
+- ![][badge-🚀performance] On CUDA, the DSS halo exchange synchronizes the
+  device once before the sends and once after the receives; the multi-field
+  `Spaces.weighted_dss!` fills all send buffers before it starts any exchange.
+- ![][badge-🐛bugfix] On CUDA, `Topologies.load_from_recv_buffer!` adds the
+  received values of each node in the order of the CPU loop, so distributed
+  DSS results are deterministic and match the CPU results bitwise.
+
+v1.0.10
+-------
+
+- ![][badge-🐛bugfix] On CPUs, the `MatrixFields` solvers no longer allocate the
+  factors of a band matrix on the heap when bounds checking is on (e.g., in
+  `Pkg.test`).
+- ![][badge-🚀performance] Constant propagation is disabled on some functions that
+  only pass their arguments along (e.g., the construction, copying, and
+  evaluation of Field and operator broadcasts, data layout plumbing, and
+  `MatrixFields` solver setup), which reduces compilation time.
+
+v1.0.9
+-------
+
+- ![][badge-✨feature/enhancement] ClimaCore supports Julia 1.13, LLVM 10, and CUDA 6.5.
+  The minimum compatible versions of HDF5 (0.17), LLVM (9.4), MultiBroadcastFusion (0.3.5),
+  and UnrolledUtilities (0.1.13) are raised.
 - ![][badge-✨feature/enhancement] `column_reduce!`, `column_accumulate!`, and
   the `MatrixFields` single and block diagonal solvers loop over columns with
   `DataLayouts.foreach_column`, so the threads of each column share its work on

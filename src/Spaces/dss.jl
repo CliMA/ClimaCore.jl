@@ -29,6 +29,36 @@ create_dss_buffer(data::DataLayouts.VIJHWithF, space) =
         dss_weights(space),
     )
 
+needs_dss_buffer(data::DataLayouts.VIJHWithF, space) =
+    is_continuous(space) && !isone(size(data, 3))
+needs_dss_buffer(data, space) = false
+
+"""
+    create_dss_buffer(datas::Tuple, spaces::Tuple)
+
+Create a [`Topologies.MultiDSSBuffer`](@ref) for the field data `datas` on `spaces`:
+the fields that need a DSS buffer share one send buffer, one receive buffer, and
+one graph context, so their DSS sends one message per neighboring process. The
+horizontal topologies must share their communications context and neighbors.
+"""
+function create_dss_buffer(datas::Tuple, spaces::Tuple)
+    length(datas) == length(spaces) ||
+        throw(ArgumentError("expected one space per field data"))
+    fields = unrolled_map(tuple, datas, spaces)
+    fields_with_buffer = unrolled_filter(field -> needs_dss_buffer(field...), fields)
+    specs = unrolled_map(fields_with_buffer) do (data, space)
+        (data, topology(space), local_geometry_data(space), dss_weights(space))
+    end
+    shared = isempty(specs) ? () : Topologies.create_dss_buffers(specs)
+    # Hand out the shared buffers in order, with `nothing` for the other fields.
+    states = unrolled_accumulate(fields; init = (nothing, shared)) do (_, rest), field
+        needs_dss_buffer(field...) ? (first(rest), Base.tail(rest)) : (nothing, rest)
+    end
+    buffers = unrolled_map(first, states)
+    graph_context = isempty(shared) ? nothing : first(shared).graph_context
+    return Topologies.MultiDSSBuffer(graph_context, buffers)
+end
+
 """
     weighted_dss!(data, space, dss_buffer)
 
@@ -98,9 +128,8 @@ function weighted_dss_start!(data, space, dss_buffer)
     isnothing(dss_buffer) && return nothing
     is_continuous(space) || return nothing
     sizeof(eltype(data)) > 0 || return nothing
-    device = ClimaComms.device(topology(space))
     weighted_dss_prepare!(data, space, dss_buffer)
-    cuda_synchronize(device; blocking = true)
+    # This synchronizes the device before posting the sends.
     ClimaComms.start(dss_buffer.graph_context)
     return nothing
 end
@@ -187,6 +216,14 @@ function weighted_dss_ghost!(data, space, dss_buffer)
     is_continuous(space) || return data
     sizeof(eltype(data)) > 0 || return data
     ClimaComms.finish(dss_buffer.graph_context)
+    return weighted_dss_unpack!(data, space, dss_buffer)
+end
+
+# The part of `weighted_dss_ghost!` after the communication has finished.
+function weighted_dss_unpack!(data, space, dss_buffer)
+    isnothing(dss_buffer) && return data
+    is_continuous(space) || return data
+    sizeof(eltype(data)) > 0 || return data
     hspace = horizontal_space(space)
     device = ClimaComms.device(topology(hspace))
     load_from_recv_buffer!(device, dss_buffer)
