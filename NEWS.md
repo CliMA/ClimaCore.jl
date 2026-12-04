@@ -4,6 +4,16 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
+  no longer hangs when the processes disagree on whether the file exists.
+- ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI
+  can be read back.
+- ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
+  that of the space can be read back.
+- ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
+  fields to an existing file: the grids already in it are reused when they
+  match, and otherwise writing throws an error.
+
 v1.1.0
 -------
 

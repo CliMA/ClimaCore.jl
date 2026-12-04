@@ -167,6 +167,7 @@ unit_tests = [
     UnitTest("Limiters - vertical mass borrowing adv"   ,"Limiters/vertical_mass_borrowing_limiter_advection.jl"; tier = :unit, subsystem = :limiters, slow = true), # 2.3 min
     UnitTest("InputOutput - hdf5"                       ,"InputOutput/unit_hdf5.jl"; tier = :unit, subsystem = :io),
     UnitTest("InputOutput - all-spaces round-trip"      ,"InputOutput/unit_allspaces_roundtrip.jl"; tier = :unit, subsystem = :io),
+    UnitTest("InputOutput - append"                     ,"InputOutput/unit_append.jl"; tier = :unit, subsystem = :io),
     UnitTest("InputOutput - parse_type"                 ,"InputOutput/unit_read_type.jl"; tier = :unit, subsystem = :io),
     UnitTest("InputOutput - spectralelement2d"          ,"InputOutput/unit_spectralelement2d.jl"; tier = :unit, subsystem = :io),
     UnitTest("InputOutput - hybrid2dbox"                ,"InputOutput/unit_hybrid2dbox.jl"; tier = :unit, subsystem = :io),
