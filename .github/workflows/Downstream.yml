@@ -28,7 +28,6 @@ jobs:
           - 'ClimaTimesteppers.jl'
           - 'ClimaUtilities.jl'
         version:
-          - '1.10'
           - '1.13'
     steps:
       - uses: actions/checkout@v7
@@ -69,4 +68,4 @@ jobs:
     name: downstream ClimaLand.jl
     uses: CliMA/ClimaLand.jl/.github/workflows/test-groups.yml@main
     with:
-      julia-versions: '["1.10", "1.13"]'
+      julia-versions: "1.13"
