@@ -11,8 +11,10 @@ main
 - ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
   that of the space can be read back.
 - ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
-  fields to an existing file: the grids already in it are reused when they
+  fields to an existing file. The grids already in it are reused when they
   match, and otherwise writing throws an error.
+- ![][badge-✨feature/enhancement] `InputOutput.write!` and `read_field` take an
+  `index` to store fields on one space along a growable dimension.
 
 v1.1.0
 -------

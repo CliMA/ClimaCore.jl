@@ -269,3 +269,78 @@ if context isa ClimaComms.SingletonCommsContext
         @test_throws "points" write_points("shifted", [4, 5, 6])
     end
 end
+
+# A field with two components that depends on `i`
+field(space, i) =
+    map(lg -> (; a = i * lg.J, b = -lg.J), Fields.local_geometry_field(space))
+
+function test_indices(filename, spaces, is)
+    # so that reading builds new grids instead of reusing the cached ones
+    Cache.clean_cache!()
+    InputOutput.HDF5Reader(filename, context) do reader
+        for (name, space) in pairs(spaces)
+            @test InputOutput.nindices(reader, "$name") == length(is)
+            for (index, i) in enumerate(is)
+                restart = InputOutput.read_field(reader, "$name"; index)
+                @test parent(restart) == parent(field(space, i))
+                @test parent(Fields.coordinate_field(restart)) ==
+                      parent(Fields.coordinate_field(space))
+            end
+        end
+    end
+end
+
+@testset "Indexed fields" begin
+    filename = new_filename()
+    first_spaces = spaces()
+    InputOutput.HDF5Writer(filename, context) do writer
+        for i in 1:3, (name, space) in pairs(first_spaces)
+            InputOutput.write!(writer, field(space, i), "$name"; index = i)
+        end
+        @test InputOutput.nindices(writer, "center") == 3
+        @test InputOutput.nindices(writer, "missing") == 0
+        InputOutput.write!(writer, field(first_spaces.center, 1), "plain")
+    end
+    test_indices(filename, first_spaces, 1:3)
+    InputOutput.HDF5Reader(filename, context) do reader
+        dataset = reader.file["fields/center"]
+        @test last(InputOutput.HDF5.get_chunk(dataset)) == 1
+        @test last(last(InputOutput.HDF5.get_extent_dims(dataset))) == -1
+    end
+
+    # overwrite index 2 and append index 4, given as any `Integer`, in a reopened
+    # file
+    second_spaces = spaces()
+    InputOutput.HDF5Writer(filename, context; overwrite = false) do writer
+        for (name, space) in pairs(second_spaces)
+            InputOutput.write!(writer, field(space, 20), "$name"; index = 2)
+            InputOutput.write!(writer, field(space, 4), "$name"; index = Int32(4))
+        end
+    end
+    test_indices(filename, second_spaces, (1, 20, 3, 4))
+
+    (; center, column) = second_spaces
+    InputOutput.HDF5Writer(filename, context; overwrite = false) do writer
+        for (msg, f, name, index) in (
+            ("not in 1:5", field(center, 1), "center", 6),
+            ("not in 1:5", field(center, 1), "center", 0),
+            ("does not match", Fields.Field(Float32, center), "center", 5),
+            ("does not match", field(column, 1), "center", 5),
+            ("not an indexed field", field(center, 1), "plain", 1),
+        )
+            @test_throws msg InputOutput.write!(writer, f, name; index)
+        end
+    end
+    InputOutput.HDF5Reader(filename, context) do reader
+        @test InputOutput.nindices(reader, "center") == 4
+        @test_throws "with 4 indices" InputOutput.read_field(reader, "center")
+        @test_throws "no index 5" InputOutput.read_field(reader, "center"; index = 5)
+        @test_throws "not an indexed field" InputOutput.read_field(
+            reader,
+            "plain";
+            index = 1,
+        )
+        @test parent(InputOutput.read_field(reader, "plain")) ==
+              parent(field(center, 1))
+    end
+end
