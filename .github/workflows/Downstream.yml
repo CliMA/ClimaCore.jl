@@ -22,14 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: # atmos is excluded here because buildkite is used to test it
+        package: # ClimaAtmos.jl and ClimaLand.jl are tested by their own jobs below
           - 'ClimaCoupler.jl'
           - 'ClimaDiagnostics.jl'
-          - 'ClimaLand.jl'
           - 'ClimaTimesteppers.jl'
           - 'ClimaUtilities.jl'
         version:
-          - '1.10'
           - '1.13'
     steps:
       - uses: actions/checkout@v7
@@ -59,3 +57,15 @@ jobs:
           julia --color=yes --project=ClimaCoupler.jl/experiments/AMIP -e 'using Pkg; Pkg.instantiate()'
           julia --color=yes --project=ClimaCoupler.jl/experiments/AMIP -e 'using Pkg; Pkg.develop(; path = ".")'
           julia --color=yes --project=ClimaCoupler.jl/experiments/AMIP ClimaCoupler.jl/experiments/test/runtests.jl
+
+  # The ClimaAtmos and ClimaLand test groups, run with their `main` branch and
+  # this checkout of ClimaCore. Buildkite separately triggers their full pipelines.
+  climaatmos:
+    name: downstream ClimaAtmos.jl
+    uses: CliMA/ClimaAtmos.jl/.github/workflows/test-groups.yml@main
+
+  climaland:
+    name: downstream ClimaLand.jl
+    uses: CliMA/ClimaLand.jl/.github/workflows/test-groups.yml@main
+    with:
+      julia-versions: "1.13"
