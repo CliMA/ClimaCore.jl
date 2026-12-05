@@ -69,8 +69,6 @@ function host_dss_buffer(buffer::Topologies.DSSBuffer)
         to_host(buffer.recv_target_idx),
         to_host(buffer.recv_target_offset),
         to_host(buffer.recv_target_rows),
-        to_host(buffer.internal_elems),
-        to_host(buffer.perimeter_elems),
     )
 end
 

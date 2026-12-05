@@ -33,11 +33,9 @@ Topologies.Perimeter2D
 
 ```@docs
 Topologies.dss!
-Topologies.dss_load_perimeter_data!
-Topologies.dss_local!
-Topologies.dss_local_ghost!
+Topologies.dss_local_in_place!
+Topologies.dss_transform_ghost!
+Topologies.dss_untransform_ghost!
 Topologies.fill_send_buffer!
 Topologies.load_from_recv_buffer!
-Topologies.dss_ghost!
-Topologies.dss_unload_perimeter_data!
 ```

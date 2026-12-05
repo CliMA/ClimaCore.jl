@@ -26,6 +26,23 @@ main
   holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
   faces. Fewer warps of each block are then idle, and more blocks fit on each
   multiprocessor.
+- ![][badge-🚀performance] On 2D spaces, `Spaces.weighted_dss!` and
+  `Topologies.dss!` compute the DSS at the nodes of local vertices and interior
+  faces in place, in one pass, as on 1D spaces
+  (`Topologies.dss_local_in_place!`). The values at each shared node are
+  transformed, summed in the same order as before, and transformed back. Only
+  the nodes of ghost vertices and faces go through the perimeter buffer
+  (`Topologies.dss_transform_ghost!` and `Topologies.dss_untransform_ghost!`).
+  Results are unchanged with one exception: the weighted DSS leaves the values
+  on the boundary faces of a non-periodic domain as they are. It used to
+  transform them and transform them back, which could change vectors by
+  roundoff. The internal phase functions that these replace are removed
+  (`Topologies.dss_transform!`, `dss_untransform!`, `dss_load_perimeter_data!`,
+  `dss_unload_perimeter_data!`, `dss_local!`, `dss_local_ghost!`, and
+  `dss_ghost!`). So are the `internal_elems` and `perimeter_elems` fields of
+  `Topologies.DSSBuffer`, and its last type parameter. The weighted DSS of
+  scalar data reads no local geometry. Code that called the removed functions to
+  avoid it can call `Spaces.weighted_dss!` instead.
 
 v1.1.0
 -------
