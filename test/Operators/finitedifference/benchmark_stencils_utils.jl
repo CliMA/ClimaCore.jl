@@ -147,12 +147,10 @@ bc_name(bcs::@NamedTuple{}) = (:none,)
 include("benchmark_stencils_array_kernels.jl")
 include("benchmark_stencils_climacore_kernels.jl")
 
-uses_bycolumn(::typeof(op_broadcast_example0!)) = true
 uses_bycolumn(::typeof(op_broadcast_example1!)) = true
 uses_bycolumn(::typeof(op_broadcast_example2!)) = false
 uses_bycolumn(::Any) = false
 
-bcs_tested(c, ::typeof(op_broadcast_example0!)) = ((;), )
 bcs_tested(c, ::typeof(op_broadcast_example1!)) = ((;), )
 bcs_tested(c, ::typeof(op_broadcast_example2!)) = ((;), )
 
@@ -356,7 +354,6 @@ function benchmark_operators_base(bm, trials, t_min, cfield, ffield, name; compi
         op_DivergenceC2F!,
         op_InterpolateF2C!,
         op_InterpolateC2F!,
-        op_broadcast_example0!,
         op_broadcast_example1!,
         op_broadcast_example2!,
         op_BottomBiasedC2F!,
@@ -555,7 +552,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 217.6, A100 = 65.29, CPU = 1701.0)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 197.1, A100 = 63.91, CPU = 1713.0)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 196.8, A100 = 63.76, CPU = 1698.0)],
-        [(op_broadcast_example0!, :none), (P100 = 177.6, A100 = 64.22, CPU = 1059.0)],
         [(op_broadcast_example1!, :none), (P100 = 321.3, A100 = 115.8, CPU = 154330.0)],
         [(op_broadcast_example2!, :none), (P100 = 321.4, A100 = 115.7, CPU = 152689.0)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 195.5, A100 = 63.47, CPU = 1758.0)],
@@ -594,7 +590,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 134.4, A100 = 37.42)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 120.2, A100 = 37.99)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 115.2, A100 = 37.01)],
-        [(op_broadcast_example0!, :none), (P100 = 95.87, A100 = 22.97)],
         [(op_broadcast_example1!, :none), (P100 = 174.0, A100 = 63.54)],
         [(op_broadcast_example2!, :none), (P100 = 174.0, A100 = 63.47)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 109.8, A100 = 36.42)],
@@ -631,7 +626,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 187.3, A100 = 60.53)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 180.2, A100 = 60.44)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 190.7, A100 = 60.17)],
-        [(op_broadcast_example0!, :none), (P100 = 178.3, A100 = 62.17)],
         [(op_broadcast_example1!, :none), (P100 = 326.4, A100 = 108.3)],
         [(op_broadcast_example2!, :none), (P100 = 326.5, A100 = 108.3)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 181.0, A100 = 59.97)],
@@ -668,7 +662,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 101.3, A100 = 35.24)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 99.41, A100 = 35.85)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 98.47, A100 = 35.38)],
-        [(op_broadcast_example0!, :none), (P100 = 113.8, A100 = 24.14)],
         [(op_broadcast_example1!, :none), (P100 = 175.3, A100 = 61.38)],
         [(op_broadcast_example2!, :none), (P100 = 174.8, A100 = 61.45)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 93.08, A100 = 34.98)],

@@ -141,7 +141,7 @@ end
     # On GPUs, columns with more rows than a warp are divided among several
     # warps, and columns with more rows than a block's threads give each thread
     # several rows.
-    for velem in (40, 150)
+    for velem in (40, 79, 150)
         deep_center_space, deep_face_space = test_spaces(FT; velem)
         for (space, string) in
             ((deep_center_space, "cell centers"), (deep_face_space, "cell faces"))

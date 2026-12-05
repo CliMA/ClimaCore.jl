@@ -125,6 +125,17 @@ end
             DataLayouts.DataScope(data), DataLayouts.column, body!, data; maxregs = cap,
         )
     end
+    # So is the wave cap.
+    for cap in (:auto, 1, 16)
+        @test isnothing(DataLayouts.foreach_column(body!, data; maxwaves = Val(cap)))
+        @test isnothing(DataLayouts.foreach_point(body!, data; maxwaves = Val(cap)))
+    end
+    for cap in (Val(:none), Val(:Auto), Val(0), Val(-1), Val(1.5), :auto, 4, nothing)
+        @test_throws ArgumentError DataLayouts.foreach_column(body!, data; maxwaves = cap)
+        @test_throws ArgumentError DataLayouts.foreach_slice(
+            DataLayouts.DataScope(data), DataLayouts.column, body!, data; maxwaves = cap,
+        )
+    end
 end
 
 @testset "reduction accuracy and masks" begin

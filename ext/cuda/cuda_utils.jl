@@ -166,7 +166,7 @@ function uncached_launch_configuration(
     cu_func,
     strict,
     max_waves,
-    default_granularity,
+    user_granularity,
     dynamic_shmem,
     config_args...,
 )
@@ -174,43 +174,40 @@ function uncached_launch_configuration(
     cu_func_attrs = CUDA.attributes(cu_func)
     regs_per_thread = Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_NUM_REGS])
     shmem_per_block = Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_SHARED_SIZE_BYTES])
-    default_max_threads_per_block = min(
+    max_threads_per_block = min(
         Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK]),
         attrs.max_threads_per_block,
     )
+    max_blocks = attrs.max_grid_dim_x
 
-    get_user_max_threads_per_block() = attrs.max_block_dim_x
     get_user_max_threads_per_block(user_max_threads) = user_max_threads
     get_user_max_threads_per_block(user_max_threads_per_block, _) =
         user_max_threads_per_block
 
-    get_user_max_blocks(_) = attrs.max_grid_dim_x
     get_user_max_blocks(threads_per_block, user_max_threads) =
         (strict ? fld : cld)(user_max_threads, threads_per_block) # round down when strict
     get_user_max_blocks(_, _, user_max_blocks) = user_max_blocks
 
-    user_max_threads_per_block = get_user_max_threads_per_block(config_args...)
-    user_constraints_ignorable = user_max_threads_per_block >= default_max_threads_per_block
-    max_threads_per_block = min(user_max_threads_per_block, default_max_threads_per_block)
+    user_constraints_ignorable = true
+    if !isempty(config_args)
+        user_max_threads_per_block = get_user_max_threads_per_block(config_args...)
+        user_constraints_ignorable &= user_max_threads_per_block >= max_threads_per_block
+        max_threads_per_block = min(user_max_threads_per_block, max_threads_per_block)
+    end
 
-    # Block sizes are searched in whole multiples of this unit, one warp unless
-    # a caller needs a coarser one: a partially populated sub-block skips the
-    # points of the threads it is missing (see the whole subscopes invariant in
-    # DataLayouts.subscope_indices). The unit is clamped to the largest launchable
-    # block, so the search always has a candidate.
-    granularity = max(something(default_granularity, 0), attrs.threads_per_warp)
+    # Block sizes are searched in whole multiples of the granularity, clamped
+    # to the largest possible block so the search has at least one candidate. If
+    # unspecified, the granularity is set to one warp, and the largest block is
+    # checked even when it is not a whole number of warps, matching CUDA's own
+    # search. Otherwise, the granularity is bumped to at least one warp, and the
+    # largest block is only checked when it is a whole multiple of the clamped
+    # granularity (see the whole subscopes invariant in subscope_indices).
+    granularity = max(something(user_granularity, 0), attrs.threads_per_warp)
     unit = min(granularity, max_threads_per_block)
+    max_units = (isnothing(user_granularity) ? cld : fld)(max_threads_per_block, unit)
+    user_constraints_ignorable &=
+        granularity == attrs.threads_per_warp && max_units * unit >= max_threads_per_block
 
-    # A warp-unit caller also gets the largest launchable block even when it is
-    # not a whole number of warps (matching CUDA's own search); only a caller
-    # that asked for a coarser unit needs the clamped candidate dropped, since
-    # a non-whole block is not merely suboptimal for it but incorrect.
-    block_sizes =
-        isnothing(default_granularity) ?
-        (
-            min(units * unit, max_threads_per_block) for
-            units in 1:cld(max_threads_per_block, unit)
-        ) : (units * unit for units in 1:fld(max_threads_per_block, unit))
     # Iterating from small to large block sizes, prefer configurations with more
     # total threads; on ties, prefer larger blocks (fewer blocks means less
     # block-scheduling latency), but never accept a new configuration with fewer
@@ -218,17 +215,20 @@ function uncached_launch_configuration(
     # spreads small workloads across as many multiprocessors as possible, while
     # also confining large workloads to as few blocks as possible.
     (best_threads_per_block, best_num_blocks, best_limit) = (0, 0, :user)
-    for threads_per_block in block_sizes
-        (max_blocks_per_wave, active_blocks_limit) = max_active_blocks(
-            threads_per_block,
-            regs_per_thread,
-            shmem_per_block + dynamic_shmem(threads_per_block),
-        )
-        user_max_blocks = get_user_max_blocks(threads_per_block, config_args...)
-        user_constraints_ignorable &= user_max_blocks >= max_blocks_per_wave * max_waves
-        (num_blocks, limit) =
-            user_max_blocks <= max_blocks_per_wave * max_waves ? (user_max_blocks, :user) :
-            (max_blocks_per_wave * max_waves, active_blocks_limit)
+    for num_units in 1:max_units
+        threads_per_block = min(num_units * unit, max_threads_per_block)
+        total_shmem_per_block = shmem_per_block + dynamic_shmem(threads_per_block)
+        (max_blocks_per_wave, limit) =
+            max_active_blocks(threads_per_block, regs_per_thread, total_shmem_per_block)
+        user_constraints_ignorable &= max_blocks_per_wave * max_waves <= max_blocks
+        num_blocks = min(max_blocks_per_wave * max_waves, max_blocks)
+        if !isempty(config_args)
+            user_max_blocks = get_user_max_blocks(threads_per_block, config_args...)
+            user_constraints_ignorable &= user_max_blocks >= num_blocks
+            if user_max_blocks <= num_blocks
+                (num_blocks, limit) = (user_max_blocks, :user)
+            end
+        end
         if threads_per_block * num_blocks >= best_threads_per_block * best_num_blocks &&
            (num_blocks >= attrs.sm_count || num_blocks >= best_num_blocks)
             (best_threads_per_block, best_num_blocks, best_limit) =
@@ -245,17 +245,13 @@ function uncached_launch_configuration(
             "No block of a whole number of $unit threads can be launched: a block of $unit \
              threads needs $(dynamic_shmem(unit)) bytes of dynamic shared memory and \
              $shmem_per_block bytes of static shared memory, more than the \
-             $(attrs.max_shmem_per_block_optin) bytes of shared memory available per block \
-             (the kernel can be launched with at most $default_max_threads_per_block \
-             threads per block)",
+             $(attrs.max_shmem_per_block_optin) bytes of shared memory available per block",
         ),
     )
 
-    # Compare searches unaffected by config_args against CUDA's implementation,
-    # which only ever considers whole warps.
-    if DataLayouts.VALIDATE_LAUNCH_CONFIGURATIONS[] &&
-       user_constraints_ignorable &&
-       isnothing(default_granularity)
+    # Compare searches unaffected by max_waves, user_granularity, and config_args against
+    # CUDA's search, which ignores the number of waves and uses a granularity of one warp.
+    if DataLayouts.VALIDATE_LAUNCH_CONFIGURATIONS[] && user_constraints_ignorable
         min_blocks_per_wave = cld(best_num_blocks, max_waves)
         cuda_config = (; blocks = min_blocks_per_wave, threads = best_threads_per_block)
         # CUDA's shmem is the dynamic shared memory alone (it adds the static memory itself).
@@ -342,11 +338,12 @@ as possible. While `CUDA.launch_configuration` and its underlying C function
 
 In each case, `max_waves` can be specified to control how many waves of blocks
 are scheduled. Kernels with uneven load distributions (e.g., due to conditional
-branches or nonuniform memory accesses) may require multiple waves to prevent
-some multiprocessors from idling while others are still active. However, block
-scheduling also adds measurable latency, so the number of waves should not be
-increased unless load redistribution is necessary. By default, `max_waves` is
-set to 1, but the `CLIMA_CUDA_MAX_WAVES` environment variable overrides this.
+branches or nonuniform memory accesses) need multiple waves to prevent some
+multiprocessors from idling while others are still active, since multiprocessors
+take new blocks as their blocks finish. Block scheduling also adds latency, so a
+kernel whose blocks each take little time can run faster with fewer waves. By
+default, `max_waves` is 16, but the `CLIMA_CUDA_MAX_WAVES` environment variable
+overrides this.
 
 A `granularity` may also be specified, in which case only block sizes that are
 whole multiples of it are considered. This defaults to the warp size, which is
@@ -479,7 +476,7 @@ end
 const NAME_KERNELS_FROM_STACK_TRACE = Ref{Bool}(false)
 const COLLECT_KERNEL_STATS =
     _getenv_bool("CLIMA_COLLECT_KERNEL_STATS"; default = false)
-const MAX_WAVES = Ref{Int}(1)
+const MAX_WAVES = Ref{Int}(16)
 const DSS_MAX_THREADS = Ref{Int}(256)
 
 # Always reload when module is imported so precompilation doesn't make it "stick"
@@ -487,7 +484,7 @@ function __init__()
     NAME_KERNELS_FROM_STACK_TRACE[] = _getenv_bool(
         "CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE"; default = false,
     )
-    MAX_WAVES[] = _getenv_int("CLIMA_CUDA_MAX_WAVES", 1)
+    MAX_WAVES[] = _getenv_int("CLIMA_CUDA_MAX_WAVES", 16)
     # 1024 is CUDA's threads-per-block limit; this cap feeds block sizes
     # directly, so a larger value would fail at the first kernel launch.
     DSS_MAX_THREADS[] = _getenv_int("CLIMA_DSS_MAX_THREADS", 256; max = 1024)
