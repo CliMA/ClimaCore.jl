@@ -62,10 +62,22 @@ Base.@propagate_inbounds rebuild(
     Nf = num_basetypes(eltype(array), fieldtype(T, i))
     first_f = Int(stable_fieldoffset(T, Val(i))) ÷ sizeof(eltype(array))
     Nl = cld(register_array_params(Sz, Val(F)).Np, Stride)
-    storage =
-        view(array.array, StaticArrays.SUnitRange(first_f * Nl + 1, (first_f + Nf) * Nl))
-    return RegisterArray{Base.setindex(Sz, Nf, F), F, Stride}(storage)
+    (storage, offset) = storage_and_offset(array.array)
+    block = StaticArrays.SUnitRange(offset + first_f * Nl + 1, offset + (first_f + Nf) * Nl)
+    return RegisterArray{Base.setindex(Sz, Nf, F), F, Stride}(view(storage, block))
 end
+
+# A field view of a field view is a block of the same MArray, since inferring Base's view
+# of a view walks Base's error paths when the field index is not a constant.
+@inline storage_and_offset(storage) = (storage, 0)
+@inline storage_and_offset(
+    storage::StaticArrays.SizedArray{
+        <:Any, <:Any, 1, 1,
+        <:SubArray{
+            <:Any, 1, <:StaticArrays.MArray, Tuple{StaticArrays.SUnitRange{Start, L}},
+        },
+    },
+) where {Start, L} = (parent(parent(storage)), Start - 1)
 
 # Map a linear index into the full array onto this thread's own storage:
 # replace its point index p by (p - 1) ÷ Stride + 1, the point's position in
