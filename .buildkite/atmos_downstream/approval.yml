@@ -1,0 +1,7 @@
+# Uploaded by the "check ClimaAtmos CI" step in pipeline.yml when the ClimaAtmos
+# downstream build did not pass.
+steps:
+  - block: ":rocket: Downstream: approve failed ClimaAtmos CI"
+    prompt: "ClimaAtmos CI did not pass with this ClimaCore commit. Look at the downstream build before approving."
+    depends_on: ~
+    blocked_state: failed # this build stays failed until someone approves

@@ -1356,6 +1356,7 @@ steps:
       # ClimaCoreTempestRemap are used in ClimaAtmos CI. They live in this repo's lib/, so
       # pin them to the same commit to keep the family mutually consistent.
       - label: ":rocket: Downstream: trigger ClimaAtmos CI"
+        key: "climaatmos_downstream"
         # Deliberately NOT climaatmos-ci: downstream builds run on atmos `main`,
         # and building them under the same pipeline would pollute climaatmos-ci's
         # main-branch status badge and build history. climaatmos-downstream uses the same
@@ -1366,7 +1367,7 @@ steps:
           message: "Downstream test: ClimaCore ${BUILDKITE_BRANCH} @ ${BUILDKITE_COMMIT:0:8}"
           env:
             UPSTREAM_PACKAGES: "ClimaCore#${BUILDKITE_COMMIT} ClimaCoreSpectra#${BUILDKITE_COMMIT} ClimaCoreTempestRemap#${BUILDKITE_COMMIT}"
-        soft_fail: true # downstream test failures don't block a merge
+        soft_fail: true # a failure is approved by hand: see the last step of this file
 
       - label: ":rocket: Downstream: trigger ClimaLand CI"
         trigger: "climaland-downstream"
@@ -1390,3 +1391,16 @@ steps:
       - "build_history staging"
     artifact_paths:
       - "build_history.html"
+
+  # On pull requests, a ClimaAtmos downstream build that did not pass has to be
+  # approved.
+  - label: ":rocket: Downstream: check ClimaAtmos CI"
+    depends_on: "climaatmos_downstream"
+    if: 'build.branch != "main" && build.pull_request.id != null'
+    retry: *retry_policy
+    command: |
+      outcome=$$(buildkite-agent step get outcome --step climaatmos_downstream)
+      echo "ClimaAtmos downstream outcome: $$outcome"
+      if [[ "$$outcome" != "passed" ]]; then
+        buildkite-agent pipeline upload .buildkite/atmos_downstream/approval.yml
+      fi
