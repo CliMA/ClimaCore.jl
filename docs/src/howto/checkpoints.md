@@ -59,7 +59,8 @@ HDF5 library built with MPI support; see the
 
  4. Append to an existing file with `overwrite = false`, and write several
     fields under distinct names; fields are written each time, so the same field
-    can be written under different names at different times.
+    can be written under different names at different times. A space already in
+    the file is reused if it matches, and otherwise writing throws an error.
 
  5. In a distributed run, the context is an `MPICommsContext`, and every rank
     writes its elements and reads them back onto a topology distributed the

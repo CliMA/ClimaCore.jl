@@ -4,6 +4,28 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
+  no longer hangs when the processes disagree on whether the file exists.
+- ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI
+  can be read back.
+- ![][badge-🐛bugfix] A field on a `PointSpace` whose element type differs from
+  that of the space can be read back.
+- ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
+  fields to an existing file: the grids already in it are reused when they
+  match, and otherwise writing throws an error.
+- ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
+  take a `maxwaves` keyword. On GPUs, it caps the number of waves of blocks in
+  the kernel launch of a loop, as `maxregs` caps the registers per thread. A
+  launch never has more blocks than the device's maximum grid size, however
+  many waves are allowed.
+- ![][badge-🚀performance] GPU kernels launch up to 16 waves of blocks by default
+  instead of 1 (`CLIMA_CUDA_MAX_WAVES` sets another number), which balances the
+  loads of blocks whose slices take different times.
+- ![][badge-🚀performance] On GPUs, a loop gives each slice a sub-block of 96
+  threads instead of 128 if 96 threads cover the slice in as many rounds. This
+  holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
+  faces. Fewer warps of each block are then idle, and more blocks fit on each
+  multiprocessor.
 - ![][badge-🚀performance] A GPU kernel is compiled with a register cap at the
   edge of the occupancy band it would otherwise land just past, when a second
   compile shows that the cap is honored, buys resident warps, and grows the
@@ -18,6 +40,97 @@ main
 - ![][badge-🔥behavioralΔ] `maxregs = Val(:none)` and `maxregs = Val(:auto)` are
   no longer synonyms in a loop over slices: `Val(:auto)` hands the choice to the
   automatic cap above, and `Val(:none)` compiles with no cap.
+
+v1.1.0
+-------
+
+- ![][badge-✨feature/enhancement] `Spaces.create_dss_buffer(field1, field2, ...)`
+  returns a `Topologies.MultiDSSBuffer`, whose per-field buffers share one send
+  buffer, one receive buffer, and one graph context, so that
+  `Spaces.weighted_dss!((field1, field2) => buffer)` and the three-phase
+  functions (`weighted_dss_start!`, `weighted_dss_internal!`,
+  `weighted_dss_ghost!`) post one message per neighboring process for all
+  fields. `Spaces.weighted_dss!(Y, buffer)` accepts a `FieldVector` with such a
+  buffer. The fields must share the communications context, the neighboring
+  processes, and the floating-point type. `DSSBuffer` has new fields
+  (`buf_offset`, `recv_target_idx`, `recv_target_offset`, `recv_target_rows`)
+  and one more type parameter, and its `recv_buf_idx` is a host `Matrix{Int}`.
+- ![][badge-🚀performance] On CUDA, the DSS halo exchange synchronizes the
+  device once before the sends and once after the receives; the multi-field
+  `Spaces.weighted_dss!` fills all send buffers before it starts any exchange.
+- ![][badge-🐛bugfix] On CUDA, `Topologies.load_from_recv_buffer!` adds the
+  received values of each node in the order of the CPU loop, so distributed
+  DSS results are deterministic and match the CPU results bitwise.
+
+v1.0.10
+-------
+
+- ![][badge-🐛bugfix] On CPUs, the `MatrixFields` solvers no longer allocate the
+  factors of a band matrix on the heap when bounds checking is on (e.g., in
+  `Pkg.test`).
+- ![][badge-🚀performance] Constant propagation is disabled on some functions that
+  only pass their arguments along (e.g., the construction, copying, and
+  evaluation of Field and operator broadcasts, data layout plumbing, and
+  `MatrixFields` solver setup), which reduces compilation time.
+
+v1.0.9
+-------
+
+- ![][badge-✨feature/enhancement] ClimaCore supports Julia 1.13, LLVM 10, and CUDA 6.5.
+  The minimum compatible versions of HDF5 (0.17), LLVM (9.4), MultiBroadcastFusion (0.3.5),
+  and UnrolledUtilities (0.1.13) are raised.
+- ![][badge-✨feature/enhancement] `column_reduce!`, `column_accumulate!`, and
+  the `MatrixFields` single and block diagonal solvers loop over columns with
+  `DataLayouts.foreach_column`, so the threads of each column share its work on
+  GPUs: associative operators are reduced and accumulated with warp shuffles
+  (through the new `DataLayouts.fold_points` and `DataLayouts.scan_points`),
+  tri-diagonal systems are solved by parallel cyclic reduction, and the block
+  diagonal solver solves all of its band matrices in one loop when they fit in
+  the parameter memory of a GPU kernel.
+- ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
+  take a `serial` keyword, which gives every slice one thread (e.g., for scans
+  with operators that are not associative), except in a loop over one slice
+  inside another slice loop, which keeps the threads of the outer slice.
+- ![][badge-✨feature/enhancement] The `MatrixFields` solvers support band
+  matrices with any numbers of diagonals through a generic form of Gaussian
+  elimination, instead of only tri-diagonal and penta-diagonal matrices.
+- ![][badge-🚀performance] On CPUs, `column_reduce!` vectorizes unmasked
+  reductions and inlines their reads, which speeds up `max` and `min`.
+- ![][badge-🔥behavioralΔ] Column reductions and accumulations with associative
+  operators (like `column_integral_definite!` and `column_integral_indefinite!`)
+  are regrouped on GPUs, and CPU reductions either interleave accumulators or
+  use `@simd` loops, so their results can change up to roundoff.
+- ![][badge-🔥behavioralΔ] `MatrixFields.single_field_solve!` needs no cache, so
+  `MatrixFields.single_field_solver_cache` returns `nothing`, which
+  `single_field_solve!(cache, x, A, b)` ignores.
+- ![][badge-✨feature/enhancement] On GPUs, `MatrixFields.field_matrix_solve!`
+  runs in one kernel, unless its algorithm stores Fields or logs debug
+  information, it only solves band matrices that are not tridiagonal (whose
+  solves take one thread per column in loops of their own), or its arguments do
+  not fit in kernel parameter memory.
+- ![][badge-🔥behavioralΔ] `StationaryIterativeSolve` without a preconditioner or
+  with a diagonal one stores each increment of `x` before updating `x`, which
+  removes a data race on GPUs. The update used to read values of `x` that it had
+  already updated (always on CPUs, and depending on the order of threads on
+  GPUs), which converged faster than the documented iteration, so these solves
+  can need more iterations on both CPUs and GPUs.
+- ![][badge-🔥behavioralΔ] The `MatrixFields` solver algorithms have no caches,
+  so `run_field_matrix_solver!(alg, x, A, b)` and
+  `check_field_matrix_solver(alg, A, b)` take none. A `FieldMatrixSolver` only
+  keeps the previous solution of correlated solves and a pool of temporaries
+  that is allocated once. Every algorithm defines `band_solve_steps`, from which
+  a fused GPU kernel finds its shared memory.
+- ![][badge-🚀performance] `StationaryIterativeSolve` starts from
+  `x[1] = inv(P) * b` when `x[0]` is zero, instead of computing the residual of
+  `x[0]`. The `MatrixFields` solvers skip solves whose right-hand sides are zero
+  by structure, and products with their solutions.
+  `SchurComplementReductionSolve` only solves for the entries of `inv(A₁₁) * b₁`
+  that its Schur complement reads. The results change only by the signs of
+  zeros.
+- ![][badge-🐛bugfix] Inside a GPU loop over columns, the output of
+  `column_reduce!` into a temporary with a single point is stored by every
+  thread of the column, so that every thread reads its value; only the thread
+  that owned the point used to write it.
 - ![][badge-🐛bugfix] `ClimaComms.context` and `ClimaComms.device` no longer
   throw a `TypeError` for every nonempty `FieldVector`. They return the context
   and device of the first `Field` at any nesting depth that is not a

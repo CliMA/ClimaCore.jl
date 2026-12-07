@@ -489,8 +489,9 @@ end
     @test CUDA_EXT.shmem_level_error_bytes(err) == 64
     (_, bt, _) = first(err.errors)
     marker(bytes) = SubString("$(CUDA_EXT.SHMEM_LEVEL_ERROR)_$(bytes)_bytes")
-    error_bytes(errors...) =
-        CUDA_EXT.shmem_level_error_bytes(GPUCompiler.InvalidIRError(err.job, [errors...]))
+    error_bytes(errors...) = CUDA_EXT.shmem_level_error_bytes(
+        GPUCompiler.InvalidIRError(err.job, eltype(err.errors)[errors...]),
+    )
     (external, lazy) = (GPUCompiler.CCALL_FUNCTION, GPUCompiler.LAZY_FUNCTION)
     @test error_bytes((external, bt, String(marker(64)))) == 64
     @test error_bytes((external, bt, nothing), (lazy, bt, marker(64))) == 64
@@ -561,4 +562,21 @@ end
     @test_throws ArgumentError DataLayouts.foreach_column(
         heavy_body!, GPU.o, GPU.x, GPU.y; maxregs = Val(:device),
     )
+end
+
+@testset "wave caps of foreach_slice" begin
+    # Loops take the value of MAX_WAVES[] by default.
+    @test CUDA_EXT.default_max_waves(Val(3)) == 3
+    @test CUDA_EXT.default_max_waves(Val(:auto)) == CUDA_EXT.MAX_WAVES[]
+
+    # Every cap gives the values of the default launch, and each cap is a launch
+    # configuration of its own.
+    DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y)
+    reference = Array(parent(GPU.o))
+    for waves in (1, 2)
+        empty!(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE)
+        DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y; maxwaves = Val(waves))
+        @test isequal(Array(parent(GPU.o)), reference)
+        @test any(key -> key[3] == waves, keys(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE))
+    end
 end

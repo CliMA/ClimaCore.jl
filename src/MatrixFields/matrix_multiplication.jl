@@ -273,7 +273,7 @@ end
 # A product is on the staggering of matrix1, over the larger of the spaces of its arguments
 # (e.g., a matrix on one column multiplies every column of an extruded field). A matrix band
 # with half-integer offsets maps values from the other staggering.
-function Operators.return_space(::MultiplyColumnwiseBandMatrixField, matrix1, arg)
+@noconsts function Operators.return_space(::MultiplyColumnwiseBandMatrixField, matrix1, arg)
     space1 = Fields.shared_space(matrix1)
     staggering = Spaces.staggering(space1)
     isnothing(staggering) && return space1
@@ -333,9 +333,10 @@ end
 # A projection that reads the local geometry is not recomputed (the Fix2 form above can be).
 Operators.recomputable_node(::ProjectForMul) = false
 
-# Rows read only their own row of matrix1, and the second argument at fixed offsets.
-Operators.reads_neighbors(::MultiplyColumnwiseBandMatrixField, _, _) =
-    (Val(false), Val(true))
+# Rows read only their own row of matrix1, and the second argument at fixed offsets (only at
+# their own point if matrix1 is diagonal).
+Operators.reads_neighbors(::MultiplyColumnwiseBandMatrixField, matrix1, _) =
+    (Val(false), Val(!(eltype(matrix1) <: DiagonalMatrixRow)))
 Operators.reads_without_branching(::MultiplyColumnwiseBandMatrixField) = true
 
 # Whether every row band of a matrix in space lies in column_space (folds at compile time).
@@ -347,7 +348,7 @@ Operators.reads_without_branching(::MultiplyColumnwiseBandMatrixField) = true
 # matrices, so rows need no boundary stencils; the second argument is read at every offset,
 # at an index clamped into the column (a branch would serialize GPU reads), and zeroed
 # afterwards, keeping reads branch-free.
-Base.@propagate_inbounds function Operators.stencil_value(
+Base.@propagate_inbounds @noconsts function Operators.stencil_value(
     ::MultiplyColumnwiseBandMatrixField,
     space,
     idx,

@@ -241,14 +241,6 @@ function op_atmos_like!(c, f, bcs)
 end
 n_reads_writes(::Type{typeof(op_atmos_like!)}) = 9 # 1 write + 8 reads (1 metric term)
 
-function op_broadcast_example0!(c, f, bcs)
-    Fields.bycolumn(axes(f.ᶠu³)) do colidx
-        @. f.ᶠu³[colidx] = f.ᶠu³[colidx] + f.ᶠu³[colidx]
-    end
-    return nothing
-end
-n_reads_writes(::Type{typeof(op_broadcast_example0!)}) = 3 # 1 write, 2 reads (0 metric term)
-
 function op_broadcast_example1!(c, f, bcs)
     Fields.bycolumn(axes(f.ᶠu³)) do colidx
         CT3 = Geometry.Contravariant3Vector

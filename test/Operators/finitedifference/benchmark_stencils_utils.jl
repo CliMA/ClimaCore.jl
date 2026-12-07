@@ -147,12 +147,10 @@ bc_name(bcs::@NamedTuple{}) = (:none,)
 include("benchmark_stencils_array_kernels.jl")
 include("benchmark_stencils_climacore_kernels.jl")
 
-uses_bycolumn(::typeof(op_broadcast_example0!)) = true
 uses_bycolumn(::typeof(op_broadcast_example1!)) = true
 uses_bycolumn(::typeof(op_broadcast_example2!)) = false
 uses_bycolumn(::Any) = false
 
-bcs_tested(c, ::typeof(op_broadcast_example0!)) = ((;), )
 bcs_tested(c, ::typeof(op_broadcast_example1!)) = ((;), )
 bcs_tested(c, ::typeof(op_broadcast_example2!)) = ((;), )
 
@@ -356,7 +354,6 @@ function benchmark_operators_base(bm, trials, t_min, cfield, ffield, name; compi
         op_DivergenceC2F!,
         op_InterpolateF2C!,
         op_InterpolateC2F!,
-        op_broadcast_example0!,
         op_broadcast_example1!,
         op_broadcast_example2!,
         op_BottomBiasedC2F!,
@@ -555,7 +552,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 217.6, A100 = 65.29, CPU = 1701.0)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 197.1, A100 = 63.91, CPU = 1713.0)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 196.8, A100 = 63.76, CPU = 1698.0)],
-        [(op_broadcast_example0!, :none), (P100 = 177.6, A100 = 64.22, CPU = 1059.0)],
         [(op_broadcast_example1!, :none), (P100 = 321.3, A100 = 115.8, CPU = 154330.0)],
         [(op_broadcast_example2!, :none), (P100 = 321.4, A100 = 115.7, CPU = 152689.0)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 195.5, A100 = 63.47, CPU = 1758.0)],
@@ -575,7 +571,7 @@ function reference_times_sphere(
         [(op_div_interp_FF!, :none, :SetDivergence, :SetDivergence), (P100 = 337.5, A100 = 123.1, CPU = 3663.0)],
         [(op_divgrad_uₕ!, :none, :SetValue, :SetValue), (P100 = 692.3, A100 = 230.2, CPU = 7251.0)],
         [(op_nest_interp_4!, :none), (P100 = 235.0, A100 = 65.64)],
-        [(op_nest_interp_8!, :none), (P100 = 316.3, A100 = 104.3)],
+        [(op_nest_interp_8!, :none), (P100 = 406.4, A100 = 104.3)],
         [(op_nest_costly_8!, :none), (P100 = 1302.0, A100 = 532.3)],
         [(op_biharmonic!, :none), (P100 = 668.5, A100 = 196.4)],
         [(op_wide_sum_8!, :none), (P100 = 857.3, A100 = 275.9)],
@@ -594,7 +590,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 134.4, A100 = 37.42)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 120.2, A100 = 37.99)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 115.2, A100 = 37.01)],
-        [(op_broadcast_example0!, :none), (P100 = 95.87, A100 = 22.97)],
         [(op_broadcast_example1!, :none), (P100 = 174.0, A100 = 63.54)],
         [(op_broadcast_example2!, :none), (P100 = 174.0, A100 = 63.47)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 109.8, A100 = 36.42)],
@@ -611,9 +606,9 @@ function reference_times_sphere(
         [(op_div_interp_CC!, :SetValue, :SetValue, :none), (P100 = 221.2, A100 = 79.3)],
         [(op_div_interp_FF!, :none, :SetDivergence, :SetDivergence), (P100 = 219.5, A100 = 78.31)],
         [(op_divgrad_uₕ!, :none, :SetValue, :SetValue), (P100 = 395.7, A100 = 130.8)],
-        [(op_nest_interp_4!, :none), (P100 = 175.5, A100 = 43.28)],
-        [(op_nest_interp_8!, :none), (P100 = 295.0, A100 = 74.6)],
-        [(op_nest_costly_8!, :none), (P100 = 716.0, A100 = 197.8)],
+        [(op_nest_interp_4!, :none), (P100 = 209.5, A100 = 43.28)],
+        [(op_nest_interp_8!, :none), (P100 = 364.8, A100 = 74.6)],
+        [(op_nest_costly_8!, :none), (P100 = 876.0, A100 = 197.8)],
         [(op_biharmonic!, :none), (P100 = 434.4, A100 = 138.5)],
         [(op_wide_sum_8!, :none), (P100 = 541.7, A100 = 147.4)],
         [(op_diffusion_like!, :none), (P100 = 359.6, A100 = 117.9)],
@@ -631,7 +626,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 187.3, A100 = 60.53)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 180.2, A100 = 60.44)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 190.7, A100 = 60.17)],
-        [(op_broadcast_example0!, :none), (P100 = 178.3, A100 = 62.17)],
         [(op_broadcast_example1!, :none), (P100 = 326.4, A100 = 108.3)],
         [(op_broadcast_example2!, :none), (P100 = 326.5, A100 = 108.3)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 181.0, A100 = 59.97)],
@@ -649,7 +643,7 @@ function reference_times_sphere(
         [(op_div_interp_FF!, :none, :SetDivergence, :SetDivergence), (P100 = 332.4, A100 = 118.3)],
         [(op_divgrad_uₕ!, :none, :SetValue, :SetValue), (P100 = 660.5, A100 = 229.9)],
         [(op_nest_interp_4!, :none), (P100 = 211.0, A100 = 64.02)],
-        [(op_nest_interp_8!, :none), (P100 = 314.3, A100 = 104.3)],
+        [(op_nest_interp_8!, :none), (P100 = 405.8, A100 = 104.3)],
         [(op_nest_costly_8!, :none), (P100 = 1295.0, A100 = 529.2)],
         [(op_biharmonic!, :none), (P100 = 611.7, A100 = 217.9)],
         [(op_wide_sum_8!, :none), (P100 = 855.4, A100 = 260.8)],
@@ -668,7 +662,6 @@ function reference_times_sphere(
         [(op_InterpolateF2C!, :none), (P100 = 101.3, A100 = 35.24)],
         [(op_InterpolateC2F!, :SetValue, :SetValue), (P100 = 99.41, A100 = 35.85)],
         [(op_InterpolateC2F!, :Extrapolate, :Extrapolate), (P100 = 98.47, A100 = 35.38)],
-        [(op_broadcast_example0!, :none), (P100 = 113.8, A100 = 24.14)],
         [(op_broadcast_example1!, :none), (P100 = 175.3, A100 = 61.38)],
         [(op_broadcast_example2!, :none), (P100 = 174.8, A100 = 61.45)],
         [(op_BottomBiasedC2F!, :SetValue), (P100 = 93.08, A100 = 34.98)],
@@ -685,9 +678,9 @@ function reference_times_sphere(
         [(op_div_interp_CC!, :SetValue, :SetValue, :none), (P100 = 213.7, A100 = 76.07)],
         [(op_div_interp_FF!, :none, :SetDivergence, :SetDivergence), (P100 = 211.9, A100 = 75.57)],
         [(op_divgrad_uₕ!, :none, :SetValue, :SetValue), (P100 = 398.4, A100 = 126.4)],
-        [(op_nest_interp_4!, :none), (P100 = 170.6, A100 = 42.5)],
-        [(op_nest_interp_8!, :none), (P100 = 287.1, A100 = 79.9)],
-        [(op_nest_costly_8!, :none), (P100 = 708.2, A100 = 196.9)],
+        [(op_nest_interp_4!, :none), (P100 = 209.2, A100 = 42.5)],
+        [(op_nest_interp_8!, :none), (P100 = 368.7, A100 = 79.9)],
+        [(op_nest_costly_8!, :none), (P100 = 876.0, A100 = 196.9)],
         [(op_biharmonic!, :none), (P100 = 463.3, A100 = 156.1)],
         [(op_wide_sum_8!, :none), (P100 = 522.4, A100 = 148.7)],
         [(op_diffusion_like!, :none), (P100 = 334.4, A100 = 112.6)],
