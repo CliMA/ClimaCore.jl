@@ -4,6 +4,13 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🚀performance] Before a GPU slice loop is launched, the host only
+  infers the slices of its function when `DataLayouts.required_shared_memory` or
+  `DataLayouts.slice_parameter` of that function can be something other than
+  `nothing`, as when the function has its own method. Pointwise broadcasts and
+  other loops without such methods compile less host code before their first
+  launch.
+
 v1.2.1
 -------
 

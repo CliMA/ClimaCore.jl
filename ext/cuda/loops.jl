@@ -363,14 +363,20 @@ next_shmem_level(::ThisSubBlock{N, B}) where {N, B} =
         isnothing(bytes) ? nothing : (bytes, DataLayouts.uses_shared_memory(f, slices...))
     end
 
-# The value of g(f, slices...) for the slices of a loop at a subscope, found by inference alone
-# (like has_inferred_slice_size), since it only depends on the types of the slices; a result
-# that inference cannot fold is an error, not a fallback. The body f is an argument of the
-# inferred function rather than captured by it, so that a body that captures values keeps
-# the call foldable. The slices are reassigned after they are taken: slicing a host array
-# rebuilds its layout with the host's scope (see DataLayouts.rebuild), which would undo the
-# reassignment.
+# The value of g(f, slices...) for the slices of a loop at a subscope. When g(f, ...) can
+# only return nothing (as for a body with only the default methods of
+# DataLayouts.required_shared_memory and slice_parameter), this skips inferring the slices.
 @inline slices_value(g::G, subscope, op::O, f::F, args...) where {G, O, F} =
+    Core.Compiler.return_type(g, Tuple{F, Vararg{Any}}) === Nothing ? nothing :
+    inferred_slices_value(g, subscope, op, f, args...)
+
+# The value of g(f, slices...) found by inference alone (like has_inferred_slice_size), since
+# it only depends on the types of the slices; a result that inference cannot fold is an error,
+# not a fallback. The body f is an argument of the inferred function rather than captured by
+# it, so that a body that captures values keeps the call foldable. The slices are reassigned
+# after they are taken: slicing a host array rebuilds its layout with the host's scope (see
+# DataLayouts.rebuild), which would undo the reassignment.
+@inline inferred_slices_value(g::G, subscope, op::O, f::F, args...) where {G, O, F} =
     val_value(
         Utilities.return_type(Tuple{F, typeof(args)}) do f, args
             index =
