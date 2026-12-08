@@ -99,7 +99,13 @@ function HDF5Writer(
     # The root decides, since MPI ranks that disagree on creating the file hang.
     # See
     # https://github.com/JuliaIO/HDF5.jl/blob/9e003dc6df12b5b97722634e7b4798a69f94bc94/src/file.jl#L41-L58
-    append = !overwrite && ClimaComms.bcast(context, isfile(filename))
+    # Only the root looks the file up. On a Network File System, a node that
+    # looks up a missing file can keep seeing it as missing for a while after
+    # another node creates it, so the MPI-IO open on that node fails and the
+    # other ranks hang.
+    append =
+        !overwrite &&
+        ClimaComms.bcast(context, ClimaComms.iamroot(context) && isfile(filename))
     mode = append ? "r+" : "w"
 
     if context isa ClimaComms.SingletonCommsContext

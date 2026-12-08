@@ -70,24 +70,24 @@ results = Dict{String, Any}()
 
 # The launch-configuration cache is flushed on every change so that no
 # configuration is timed with block sizes computed for an earlier one.
-function set_config!(; waves = 1, dss = 256)
+function set_config!(; waves = 16, dss = 256)
     CUDAExt.MAX_WAVES[] = waves
     CUDAExt.DSS_MAX_THREADS[] = dss
     empty!(CUDAExt.LAUNCH_CONFIGURATION_CACHE)
     return nothing
 end
 
-println("\n=== 1. Baseline Configuration (MAX_WAVES=1, DSS_MAX=256) ===")
+println("\n=== 1. Baseline Configuration (MAX_WAVES=16, DSS_MAX=256) ===")
 set_config!()
-results["baseline"] = run_benchmark("Baseline (W=1, DSS=256)")
+results["baseline"] = run_benchmark("Baseline (W=16, DSS=256)")
 
 println("\n=== 2. Sweep MAX_WAVES (DSS=256) ===")
-for w in (1, 2, 3, 4)
+for w in (1, 4, 8, 16, 32)
     set_config!(; waves = w)
     results["WAVES_$w"] = run_benchmark("MAX_WAVES=$w")
 end
 
-println("\n=== 3. Sweep DSS_MAX_THREADS (waves=1) ===")
+println("\n=== 3. Sweep DSS_MAX_THREADS (waves=16) ===")
 for dss in (64, 128, 256, 512, 1024)
     set_config!(; dss)
     results["DSS_$dss"] = run_benchmark("DSS_MAX_THREADS=$dss")

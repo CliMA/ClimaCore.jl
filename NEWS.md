@@ -13,6 +13,19 @@ main
 - ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
   fields to an existing file: the grids already in it are reused when they
   match, and otherwise writing throws an error.
+- ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
+  take a `maxwaves` keyword. On GPUs, it caps the number of waves of blocks in
+  the kernel launch of a loop, as `maxregs` caps the registers per thread. A
+  launch never has more blocks than the device's maximum grid size, however
+  many waves are allowed.
+- ![][badge-🚀performance] GPU kernels launch up to 16 waves of blocks by default
+  instead of 1 (`CLIMA_CUDA_MAX_WAVES` sets another number), which balances the
+  loads of blocks whose slices take different times.
+- ![][badge-🚀performance] On GPUs, a loop gives each slice a sub-block of 96
+  threads instead of 128 if 96 threads cover the slice in as many rounds. This
+  holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
+  faces. Fewer warps of each block are then idle, and more blocks fit on each
+  multiprocessor.
 
 v1.1.0
 -------

@@ -185,6 +185,7 @@ NVTX.@annotate function field_matrix_solve!(
             DataLayouts.foreach_slice_with_options(
                 nothing,
                 Val(80),
+                nothing,
                 column,
                 f,
                 mask,
