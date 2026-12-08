@@ -2,7 +2,7 @@ using ClimaCore
 using ClimaCore.CommonSpaces
 import ClimaComms
 using Test
-import ClimaCore.MatrixFields: NVTX # a dependency of ClimaCore, not of its tests
+import NVTX
 ClimaComms.@import_required_backends
 
 const annotated_line = @__LINE__() + 2

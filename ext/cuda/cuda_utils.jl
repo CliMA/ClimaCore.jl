@@ -653,28 +653,22 @@ launched, and the bytes it needs are returned instead (see `launch_slice_loop`).
                     func_name = split(func_name, "#")[1]
                 end
                 fp_split = splitpath(string(call_site.file))
-                if "NVTX" in fp_split
-                    fp_string = "_NVTX"
-                    line_string = ""
-                else
-                    # Trim base directory off of file path to shorten
-                    package_index = findfirst(fp_split) do part
-                        startswith(part, "Clima")
-                    end
-                    if isnothing(package_index)
-                        package_index = findfirst(p -> p == ".julia", fp_split)
-                    end
-                    if isnothing(package_index)
-                        package_index = findfirst(p -> p == "src", fp_split)
-                    end
-                    if isnothing(package_index)
-                        package_index = 1
-                    end
-                    fp_string =
-                        "_FILE_" *
-                        string(joinpath(fp_split[package_index:end]...))
-                    line_string = "_L" * string(call_site.line)
+                # Trim base directory off of file path to shorten
+                package_index = findfirst(fp_split) do part
+                    startswith(part, "Clima")
                 end
+                if isnothing(package_index)
+                    package_index = findfirst(p -> p == ".julia", fp_split)
+                end
+                if isnothing(package_index)
+                    package_index = findfirst(p -> p == "src", fp_split)
+                end
+                if isnothing(package_index)
+                    package_index = 1
+                end
+                fp_string =
+                    "_FILE_" * string(joinpath(fp_split[package_index:end]...))
+                line_string = "_L" * string(call_site.line)
                 name_str = string(func_name) * fp_string * line_string
                 kernel_name = replace(name_str, r"[^A-Za-z0-9]" => "_")
             end
