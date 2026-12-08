@@ -31,8 +31,9 @@ main
   compile shows that the cap is honored, buys resident warps, and grows the
   kernel's local frame by less than a budget. Since the launch geometry is
   derived from the register count, those warps are resident threads. Over a
-  coupled AMIP configuration this capped 5 of 690 kernel specializations, left
-  the other 685 compiling as before, and lowered device time by 2.9%. Set
+  coupled AMIP configuration this capped 3 of 696 kernel specializations, left
+  the other 693 compiling as before, lowered device time by 0.9%, and left
+  every output bitwise identical. Set
   `CLIMA_AUTO_REGISTER_CAP=false` to compile as before, `maxregs = Val(:none)`
   on one loop to exclude it, or `CLIMA_AUTO_REGISTER_CAP_EXEMPT` to exclude a
   kernel by name; `ClimaCoreCUDAExt.auto_cap_decisions()` reports what was

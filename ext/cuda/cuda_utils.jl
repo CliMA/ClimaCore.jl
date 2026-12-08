@@ -533,15 +533,14 @@ function __init__()
     # 1024 is CUDA's threads-per-block limit; this cap feeds block sizes
     # directly, so a larger value would fail at the first kernel launch.
     DSS_MAX_THREADS[] = _getenv_int("CLIMA_DSS_MAX_THREADS", 256; max = 1024)
-    # On by default. A census over the coupled AMIP model capped 5 of 690
-    # kernel specializations, leaving the other 685 compiling as they did
-    # before, and the five are 2.9% of device time; set
+    # On by default. A census over the coupled AMIP model capped 3 of 696
+    # kernel specializations, leaving the other 693 compiling as they did
+    # before, and the three are 17% of device time; set
     # CLIMA_AUTO_REGISTER_CAP=false to compile as if this were not here.
     AUTO_REGISTER_CAP[] =
         _getenv_bool("CLIMA_AUTO_REGISTER_CAP"; default = true)
-    # The same census found five kernels within 12 registers of a band edge
-    # whose capped local frame stays inside the budget below, against three
-    # within 8, and the two that 12 adds are 7.7% of device time.
+    # Each of the three kernels that census capped sat 9 to 12 registers
+    # above its band edge, so a limit of 8 would have capped none of them.
     AUTO_REGISTER_CAP_MAX_SHED[] =
         _getenv_int("CLIMA_AUTO_REGISTER_CAP_MAX_SHED", 12; min = 0)
     AUTO_REGISTER_CAP_MAX_WARPS[] =
