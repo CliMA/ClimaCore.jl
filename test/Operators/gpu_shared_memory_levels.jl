@@ -500,27 +500,37 @@ end
 end
 
 @testset "register caps of foreach_slice" begin
-    # No cap by default, for every kind of slice; the cap tested below is the count that
-    # keeps half of a multiprocessor's threads resident (64 on an A100).
+    # The automatic cap decides by default and Val(:none) asks for no cap, for every kind of
+    # slice; the cap tested below is the count that keeps half of a multiprocessor's threads
+    # resident (64 on an A100).
     attrs = CUDA_EXT.device_attributes()
     subblock = CUDA_EXT.ThisWarp()
     thread = DataLayouts.ThisThread()
     cap = fld(attrs.max_regs_per_sm ÷ (attrs.max_threads_per_sm ÷ 2), 8) * 8
     (attrs.max_regs_per_sm, attrs.max_threads_per_sm) == (65536, 2048) && @test cap == 64
-    for level in (:auto, :none), scope in (subblock, thread)
-        @test isnothing(CUDA_EXT.register_cap(Val(level), scope))
+    for scope in (subblock, thread)
+        @test isnothing(CUDA_EXT.register_cap(Val(:auto), scope))
+        @test CUDA_EXT.register_cap(Val(:none), scope) === :none
     end
     @test CUDA_EXT.register_cap(Val(40), subblock) == 40
     @test CUDA_EXT.register_cap(Val(40), thread) == 40
 
-    # Registers per thread of the one kernel that f launches.
+    # Registers per thread of the one kernel that f launches, with the automatic cap off so
+    # that the default is no cap (the automatic cap is tested in gpu/auto_register_cap.jl).
     registers(f) = CUDA.registers(only(TU.recorded_kernels(f)))
     function run_heavy(; kwargs...)
-        regs = registers(
-            () ->
-                DataLayouts.foreach_column(heavy_body!, GPU.o, GPU.x, GPU.y; kwargs...),
-        )
-        return (regs, Array(parent(GPU.o)))
+        auto = CUDA_EXT.AUTO_REGISTER_CAP[]
+        CUDA_EXT.AUTO_REGISTER_CAP[] = false
+        try
+            regs = registers(
+                () -> DataLayouts.foreach_column(
+                    heavy_body!, GPU.o, GPU.x, GPU.y; kwargs...,
+                ),
+            )
+            return (regs, Array(parent(GPU.o)))
+        finally
+            CUDA_EXT.AUTO_REGISTER_CAP[] = auto
+        end
     end
     DataLayouts.foreach_column(heavy_body!, CPU.o, CPU.x, CPU.y)
     reference = parent(CPU.o)
