@@ -193,11 +193,19 @@ end
 """
     unchecked_stable_view(array, indices...)
 
-Like [`stable_view`](@ref) for one index per dimension of `array`, but without the bounds
-check, whose code Julia 1.10 keeps in the optimized IR of callers even under `@inbounds`.
+Like [`stable_view`](@ref), but without the bounds check, whose code Julia keeps in the
+optimized IR of callers even under `@inbounds`.
 """
-@inline unchecked_stable_view(array::AbstractArray, indices...) =
-    converted_view(array, Base.to_indices(array, indices))
+@inline function unchecked_stable_view(array::AbstractArray, indices...)
+    if indices isa Tuple{Union{Integer, AbstractRange{<:Integer}, Colon}} &&
+       ndims(array) != 1
+        array isa Base.ReshapedArray &&
+            return unchecked_stable_view(parent(array), first(indices))
+        flat_array = Base.ReshapedArray(array, (length(array),), ())
+        return unchecked_stable_view(flat_array, first(indices))
+    end
+    return converted_view(array, Base.to_indices(array, indices))
+end
 @inline converted_view(array, converted) = Base.unsafe_view(
     Base._maybe_reshape_parent(array, Base.index_ndims(converted...)),
     converted...,

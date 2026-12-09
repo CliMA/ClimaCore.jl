@@ -44,13 +44,14 @@ right_face_boundary_idx(space::AllFiniteDifferenceSpace) =
 # A ColumnGrid reads the local geometry of its full grid (a column view per point is slow).
 num_levels(grid, staggering) = size(Grids.local_geometry_data(grid, staggering), 1)
 num_levels(grid::Grids.ColumnGrid, staggering) = num_levels(grid.full_grid, staggering)
+# A stencil only reads levels inside its column.
 Base.@propagate_inbounds column_local_geometry(grid, staggering, v) =
-    Grids.local_geometry_data(grid, staggering)[v]
+    DataLayouts.unchecked_getindex(Grids.local_geometry_data(grid, staggering), v)
 Base.@propagate_inbounds column_local_geometry(grid::Grids.ColumnGrid, staggering, v) =
-    Grids.local_geometry_data(grid.full_grid, staggering)[CartesianIndex(
-        v,
-        Grids.full_column_indices(grid.indices)...,
-    )]
+    DataLayouts.unchecked_getindex(
+        Grids.local_geometry_data(grid.full_grid, staggering),
+        CartesianIndex(v, Grids.full_column_indices(grid.indices)...),
+    )
 
 
 left_face_boundary_idx(arg) = left_face_boundary_idx(Fields.shared_space(arg))
@@ -722,8 +723,9 @@ neighbor_allocates_shared_buffer
 # horizontal and point spaces. Implemented as a generated function for
 # StencilBroadcasted, since an unrolled_map over a closure would add two method
 # instances per pointwise node (see DataLayouts.slice_every_arg).
+# A stencil only reads levels inside its arguments' columns.
 Base.@propagate_inbounds @noconsts column_value(arg::MaybeLazyField, space, idx) =
-    arg[Broadcast.newindex(arg, level_index(space, idx))]
+    DataLayouts.unchecked_getindex(arg, Broadcast.newindex(arg, level_index(space, idx)))
 @noconsts @generated function column_value(bc::StencilBroadcasted, space, idx)
     N = length(bc.parameters[4].parameters)
     return quote
@@ -750,7 +752,10 @@ end
 # Value of a boundary condition at idx; a column-wide value is read at its end nearest idx.
 Base.@propagate_inbounds boundary_value(val, space, idx) = column_value(val, space, idx)
 Base.@propagate_inbounds boundary_value(val::MaybeLazyField, space, idx) =
-    val[Broadcast.newindex(val, idx == left_idx(space) ? 1 : num_values(val))]
+    DataLayouts.unchecked_getindex(
+        val,
+        Broadcast.newindex(val, idx == left_idx(space) ? 1 : num_values(val)),
+    )
 # Similarly, a stencil expression is evaluated at its own point nearest idx.
 Base.@propagate_inbounds function boundary_value(val::StencilBroadcasted, space, idx)
     val_space = Fields.shared_space(val)

@@ -67,6 +67,11 @@ Base.@propagate_inbounds rebuild(
     return RegisterArray{Base.setindex(Sz, Nf, F), F, Stride}(storage)
 end
 
+# The checked view is kept: its checks are on static sizes, which fold away at compile time.
+@inline unchecked_struct_field_view(
+    array::RegisterArray, ::Type{T}, val_i::Val, val_F::Val,
+) where {T} = struct_field_view(array, T, val_i, val_F)
+
 # Map a linear index into the full array onto this thread's own storage:
 # replace its point index p by (p - 1) ÷ Stride + 1, the point's position in
 # this thread's strided subset; every divisor is a compile-time constant.
@@ -137,10 +142,18 @@ Base.@propagate_inbounds function Base.getindex(view::RegisterPointView, i::Int)
     @boundscheck checkbounds(view, i)
     return @inbounds parent(view)[component_index(view, i)...]
 end
+@inline function unchecked_getindex(view::RegisterPointView, i::Int)
+    BOUNDS_CHECKS_FORCED && return view[i]
+    return @inbounds parent(view)[component_index(view, i)...]
+end
 Base.@propagate_inbounds function Base.setindex!(view::RegisterPointView, value, i::Int)
     @boundscheck checkbounds(view, i)
     @inbounds parent(view)[component_index(view, i)...] = value
     return view
+end
+@inline function unchecked_setindex!(view::RegisterPointView, value, i::Int)
+    BOUNDS_CHECKS_FORCED && return setindex!(view, value, i)
+    return @inbounds parent(view)[component_index(view, i)...] = value
 end
 @inline RegisterPointView(
     array::AbstractArray{T, N}, ::Val{Nf}, index, ::Val{F},

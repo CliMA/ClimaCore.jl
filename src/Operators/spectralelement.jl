@@ -142,7 +142,8 @@ slab_data(arg) = Broadcast.instantiate(Fields.field_values(Base.broadcastable(ar
 # Read one point of a muladd_slab! argument. A fused lazy expression (see
 # fused_buffer) is evaluated at the point rather than sliced: slicing would
 # rebuild its axes-free Broadcasted tree at every point.
-@inline @noconsts arg_point_value(arg_data, i, j) = @inbounds column(arg_data, i, j, 1)[]
+@inline @noconsts arg_point_value(arg_data, i, j) =
+    @inbounds DataLayouts.unchecked_column(arg_data, i, j, 1)[]
 @inline @noconsts arg_point_value(bc::DataLayouts.LazyDataLayout, i, j) =
     @inbounds Base.Broadcast._broadcast_getindex(bc, CartesianIndex(1, i, j, 1))
 

@@ -285,7 +285,14 @@ DataLayouts.parent_array_and_index_args(
     index_args::Tuple{CartesianIndex, Val},
 ) = (array, index_args)
 
-@inline function DataLayouts.view_struct(
+# Device point views have no bounds check: view_struct is the same as its unchecked twin.
+@inline DataLayouts.view_struct(
+    array::DeviceArray,
+    ::Type{T},
+    index::Integer,
+    stride::Integer,
+) where {T} = DataLayouts.unchecked_view_struct(array, T, index, stride)
+@inline function DataLayouts.unchecked_view_struct(
     array::DeviceArray,
     ::Type{T},
     index::Integer,

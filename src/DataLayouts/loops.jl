@@ -592,8 +592,9 @@ Base.@propagate_inbounds slice_index(indices::CartesianIndices, i) =
 # The expression of the slice of an argument of type T is defined before the generator that
 # calls it, which only sees methods defined before it.
 function slice_expr(O, T, arg)
-    T <: Union{Tuple, NamedTuple} || return O === typeof(view) ? :(view($arg, index)) :
-           :(slice_arg(op, $arg, Tuple(index)...))
+    T <: Union{Tuple, NamedTuple} ||
+        return O === typeof(view) ? :(unchecked_view($arg, index)) :
+               :(slice_arg(op, $arg, Tuple(index)...))
     slices = Expr(:tuple)
     for n in 1:fieldcount(T)
         push!(slices.args, slice_expr(O, fieldtype(T, n), :(getfield($arg, $n))))

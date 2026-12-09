@@ -104,14 +104,25 @@ dimension, `F` may be replaced with `nothing`.
 """
 @inline function struct_field_view(array, ::Type{T}, ::Val{i}, ::Val{F}) where {T, i, F}
     check_basetype(eltype(array), fieldtype(T, i))
+    @boundscheck checkbounds(array, struct_field_indices(array, T, Val(i), Val(F))...)
+    return unchecked_stable_view(array, struct_field_indices(array, T, Val(i), Val(F))...)
+end
+
+# Field view of an array that holds whole values of T (see property_view).
+@inline function unchecked_struct_field_view(
+    array, ::Type{T}, val_i::Val, val_F::Val,
+) where {T}
+    BOUNDS_CHECKS_FORCED && return struct_field_view(array, T, val_i, val_F)
+    return unchecked_stable_view(array, struct_field_indices(array, T, val_i, val_F)...)
+end
+
+@inline function struct_field_indices(array, ::Type{T}, ::Val{i}, ::Val{F}) where {T, i, F}
     num_D_indices = num_basetypes(eltype(array), fieldtype(T, i))
     first_D_index = Int(stable_fieldoffset(T, Val(i))) ÷ sizeof(eltype(array)) + 1
     D_indices = first_D_index:(first_D_index + num_D_indices - 1)
     other_indices = ntuple(Returns(:), Val(ndims(array))) # Use colons for FastSubArray view.
-    all_indices =
-        isnothing(F) ? other_indices : unrolled_setindex(other_indices, D_indices, Val(F))
-    @boundscheck checkbounds(array, all_indices...)
-    return @inbounds stable_view(array, all_indices...)
+    return isnothing(F) ? other_indices :
+           unrolled_setindex(other_indices, D_indices, Val(F))
 end
 
 # Convert the first index into a range so that point views of layouts without
@@ -220,8 +231,7 @@ julia> set_struct!(zeros(Int64, 3, 4), (Int32(2), Int32(0), Int128(1)), 2, 3)
     index...,
 ) where {T}
     @boundscheck check_struct_bounds(array, Val(1), index...)
-    @inbounds array[struct_index(1, array, index...)] = value
-    return array
+    return unchecked_set_struct!(array, value, index...)
 end
 
 @propagate_inbounds function set_struct!(
@@ -229,14 +239,34 @@ end
     value::T,
     index...,
 ) where {B, T}
-    Nf = num_basetypes(B, T)
-    @boundscheck check_struct_bounds(array, Val(Nf), index...)
-    entries = bitcast_struct(NTuple{Nf, B}, value)
+    @boundscheck check_struct_bounds(array, Val(num_basetypes(B, T)), index...)
+    return unchecked_set_struct!(array, value, index...)
+end
+
+# Access at an index that is valid by construction: a dead check stays in every caller's IR.
+@inline function unchecked_set_struct!(
+    array::AbstractArray{T},
+    value::T,
+    index...,
+) where {T}
+    @inbounds unchecked_setindex!(array, value, struct_index(1, array, index...))
+    return array
+end
+@inline function unchecked_set_struct!(
+    array::AbstractArray{B},
+    value::T,
+    index...,
+) where {B, T}
+    entries = bitcast_struct(NTuple{num_basetypes(B, T), B}, value)
     unrolled_foreach(enumerate(entries)) do (i, entry)
-        @inbounds array[struct_index(i, array, index...)] = entry
+        @inbounds unchecked_setindex!(array, entry, struct_index(i, array, index...))
     end
     return array
 end
+
+# Entry at a valid index; arrays whose own access has a check add methods (see PointView).
+@inline unchecked_getindex(array, i) = @inbounds array[i]
+@inline unchecked_setindex!(array, value, i) = @inbounds array[i] = value
 
 """
     get_struct(array, T, [index, Val(F)])
@@ -277,7 +307,7 @@ julia> get_struct([0 0 0 0; 2 0 1 0; 0 0 0 0], Tuple{Int32, Int32, Int128}, 2, 3
     index...,
 ) where {T}
     @boundscheck check_struct_bounds(array, Val(1), index...)
-    return @inbounds array[struct_index(1, array, index...)]
+    return unchecked_get_struct(array, T, index...)
 end
 
 @propagate_inbounds function get_struct(
@@ -285,10 +315,14 @@ end
     ::Type{T},
     index...,
 ) where {B, T}
-    Nf = num_basetypes(B, T)
-    @boundscheck check_struct_bounds(array, Val(Nf), index...)
-    return bitcast_struct(T, array, Val(Nf), index...)
+    @boundscheck check_struct_bounds(array, Val(num_basetypes(B, T)), index...)
+    return unchecked_get_struct(array, T, index...)
 end
+
+@inline unchecked_get_struct(array::AbstractArray{T}, ::Type{T}, index...) where {T} =
+    @inbounds unchecked_getindex(array, struct_index(1, array, index...))
+@inline unchecked_get_struct(array::AbstractArray{B}, ::Type{T}, index...) where {B, T} =
+    bitcast_struct(T, array, Val(num_basetypes(B, T)), index...)
 
 """
     view_struct(array, T, [index, Val(F)])
@@ -303,8 +337,10 @@ and it can be updated with `set_struct!(struct_view, new_value)`.
     return unchecked_view_struct(array, Val(Nf), index...)
 end
 
+@inline unchecked_view_struct(array, ::Type{T}, index...) where {T} =
+    unchecked_view_struct(array, Val(num_basetypes(eltype(array), T)), index...)
 @inline unchecked_view_struct(array, val_Nf, index...) =
-    @inbounds stable_view(array, struct_indices(array, val_Nf, index...)...)
+    @inbounds unchecked_stable_view(array, struct_indices(array, val_Nf, index...)...)
 @inline unchecked_view_struct(array::Array, ::Val{Nf}, i::Integer, s::Integer) where {Nf} =
     PointView{eltype(array), Nf, typeof(array)}(array, i, s)
 
@@ -328,8 +364,17 @@ Base.@propagate_inbounds function Base.getindex(view::PointView, i::Integer)
     @boundscheck checkbounds(view, i)
     return @inbounds parent(view)[point_index(view, i)]
 end
+# A value's entries are within its PointView by construction.
+@inline function unchecked_getindex(view::PointView, i::Integer)
+    BOUNDS_CHECKS_FORCED && return view[i]
+    return unchecked_getindex(parent(view), point_index(view, i))
+end
 Base.@propagate_inbounds function Base.setindex!(view::PointView, value, i::Integer)
     @boundscheck checkbounds(view, i)
     @inbounds parent(view)[point_index(view, i)] = value
     return view
+end
+@inline function unchecked_setindex!(view::PointView, value, i::Integer)
+    BOUNDS_CHECKS_FORCED && return setindex!(view, value, i)
+    return unchecked_setindex!(parent(view), value, point_index(view, i))
 end

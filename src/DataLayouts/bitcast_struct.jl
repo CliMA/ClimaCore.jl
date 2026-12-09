@@ -1,7 +1,10 @@
 # Treat array elements as if they are fields of a single tuple value
 field_expr(f, value_expr) = :(Core.getfield($value_expr, $f))
 field_expr(f, array_expr, index_expr) =
-    :(@inbounds $array_expr[struct_index($f, $array_expr, $index_expr...)])
+    :(@inbounds unchecked_getindex(
+        $array_expr,
+        struct_index($f, $array_expr, $index_expr...),
+    ))
 
 # Keep array element read instructions separate unless the full value is needed
 full_value_expr(@nospecialize(S), value_expr) = value_expr

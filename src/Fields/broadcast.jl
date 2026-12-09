@@ -306,6 +306,13 @@ end
 
 Base.@propagate_inbounds Base.getindex(bc::PointwiseBroadcasted, index::PointIndex) =
     getindex(field_values(bc), index)
+Base.@propagate_inbounds function DataLayouts.unchecked_getindex(
+    bc::PointwiseBroadcasted,
+    index::PointIndex,
+)
+    DataLayouts.BOUNDS_CHECKS_FORCED && return getindex(bc, index)
+    return Broadcast._broadcast_getindex(field_values(bc), index)
+end
 
 # Extend the DataLayout methods of IndexStyle and eachindex to Field broadcasts.
 const LazyFieldOrData = Union{MaybeLazyField, DataLayouts.IndexableData}

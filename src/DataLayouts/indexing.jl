@@ -146,6 +146,17 @@ end
     @boundscheck 1 <= index <= length(data) || Base.throw_boundserror(data, (index,))
     return CartesianIndex(unrolled_map(dim -> isone(dim) ? 1 : index, dims))
 end
+# The same at an index that is valid by construction. GPU (UInt32) indices skip the
+# conversion's check; CPU indices keep it, because its range lets LLVM simplify the index
+# arithmetic in point loops.
+@inline function unchecked_cartesian_point_index(data, index)
+    has_inferred_size(data) || return @inbounds CartesianIndices(data)[index]
+    dims = inferred_size(data)
+    has_one_inferred_axis(data) ||
+        return index isa UInt32 ? unchecked_cartesian_index_from_linear(dims, index) :
+               cartesian_index_from_linear(dims, index)
+    return CartesianIndex(unrolled_map(dim -> isone(dim) ? 1 : index, dims))
+end
 
 @inline has_one_inferred_axis(data) =
     has_inferred_size(data) &&
@@ -162,6 +173,8 @@ Base.@propagate_inbounds function cartesian_index_from_linear(dims, index::UInt3
                  Base.throw_boundserror(CartesianIndices(dims), (index,))
     return CartesianIndex(cartesian_components(dims, index - one(index)))
 end
+@inline unchecked_cartesian_index_from_linear(dims, index::UInt32) =
+    CartesianIndex(cartesian_components(dims, index - one(index)))
 @inline cartesian_components(::Tuple{}, ::UInt32) = ()
 # As in Base, the last axis gets the remaining offset, without dividing by a run-time size.
 @inline cartesian_components(::Tuple{Any}, offset::UInt32) = (Int(offset) + 1,)
@@ -176,7 +189,9 @@ end
 # linear parent array or of the parent of a constant-stride view. Avoid the need
 # to reshape single-point views, converting empty Cartesian indices into
 # full-rank indices for multidimensional parent arrays.
-@propagate_inbounds function array_and_index_args(data, index)
+@propagate_inbounds array_and_index_args(data, index) =
+    array_and_index_args(cartesian_point_index, data, index)
+@propagate_inbounds function array_and_index_args(point_index::P, data, index) where {P}
     array = parent(data)
     F = f_dim(data)
     (index == CartesianIndex() && isone(length(data))) &&
@@ -186,13 +201,13 @@ end
     (
         IndexStyle(data) == IndexCartesian() && !is_linear_array ||
         has_cartesian_components(array) && has_one_inferred_axis(data)
-    ) && return (array, (cartesian_point_index(data, index), Val(F)))
+    ) && return (array, (point_index(data, index), Val(F)))
     stride = prod(size(data)[1:(F - 1)])
     IndexStyle(data) == IndexStyle(array) == IndexLinear() &&
         return (array, (index, stride))
     # Column and level slices skip the divrem below, so that CPU column loops vectorize.
     has_one_inferred_axis(data) &&
-        return (array, (cartesian_point_index(data, index), Val(F)))
+        return (array, (point_index(data, index), Val(F)))
     # The arithmetic is in the integer type I of the index (UInt32 in GPU kernels).
     I = typeof(index)
     index_for_dims_after_F, offset_for_dims_before_F = divrem(index - one(I), stride % I)
@@ -205,6 +220,11 @@ end
     # each point view a PartialStruct, constant-propagated through every read of the point.
     return (strided_array, (parent_index, Base.compilerbarrier(:const, stride % I)))
 end
+# The same with parent_array_and_index_args, at an index that is valid by construction.
+@inline unchecked_array_and_index_args(data, index) =
+    @inbounds parent_array_and_index_args(
+        array_and_index_args(unchecked_cartesian_point_index, data, index)...,
+    )
 
 # A DataF is the only layout with a one-dimensional parent array, which holds
 # its single value, so every in-bounds index selects that value and none is
@@ -251,10 +271,43 @@ end
     (array, index_args) = parent_array_and_index_args(array_and_index_args(data, index)...)
     return set_struct!(array, convert(eltype(data), value), index_args...)
 end
+# The same at an index that is valid by construction (see slice_arg).
+@inline @noconsts function unchecked_setindex!(data::DataLayout, value, index::PointIndex)
+    BOUNDS_CHECKS_FORCED && return setindex!(data, value, index)
+    (array, index_args) = unchecked_array_and_index_args(data, index)
+    return unchecked_set_struct!(array, convert(eltype(data), value), index_args...)
+end
 
 @propagate_inbounds function Base.getindex(data::DataLayout, index::PointIndex)
     (array, index_args) = parent_array_and_index_args(array_and_index_args(data, index)...)
     return get_struct(array, eltype(data), index_args...)
+end
+@inline function unchecked_getindex(data::DataLayout, index::PointIndex)
+    BOUNDS_CHECKS_FORCED && return data[index]
+    (array, index_args) = unchecked_array_and_index_args(data, index)
+    return unchecked_get_struct(array, eltype(data), index_args...)
+end
+
+# The only point of a DataF is valid by construction.
+@inline Base.getindex(data::DataF, index::CartesianIndex{0}) =
+    unchecked_getindex(data, index)
+@inline @noconsts Base.setindex!(data::DataF, value, index::CartesianIndex{0}) =
+    unchecked_setindex!(data, value, index)
+# A DataF's array holds exactly the entries of its value (see check_parent). The forced
+# check is written out, since data[CartesianIndex()] calls these functions.
+@inline function unchecked_getindex(data::DataF, index::PointIndex)
+    if BOUNDS_CHECKS_FORCED
+        checkbounds_single_point(parent(data), index)
+        return get_struct(parent(data), eltype(data))
+    end
+    return unchecked_get_struct(parent(data), eltype(data))
+end
+@inline @noconsts function unchecked_setindex!(data::DataF, value, index::PointIndex)
+    if BOUNDS_CHECKS_FORCED
+        checkbounds_single_point(parent(data), index)
+        return set_struct!(parent(data), convert(eltype(data), value))
+    end
+    return unchecked_set_struct!(parent(data), convert(eltype(data), value))
 end
 
 # Represent every single-point DataLayout view using a zero-dimensional DataF.
@@ -265,6 +318,14 @@ end
     point = view_struct(array, eltype(data), index_args...)
     return DataF{eltype(data), typeof(DataScope(data)), typeof(point)}(point)
 end
+@inline @noconsts function unchecked_view(data::DataLayout, index::PointIndex)
+    BOUNDS_CHECKS_FORCED && return view(data, index)
+    (array, index_args) = unchecked_array_and_index_args(data, index)
+    point = unchecked_view_struct(array, eltype(data), index_args...)
+    return DataF{eltype(data), typeof(DataScope(data)), typeof(point)}(point)
+end
+# Other arguments (e.g., spaces) are viewed under @inbounds, so their checks are inferred.
+@inline unchecked_view(arg, index) = @inbounds view(arg, index)
 # A DataF is already a single-point view, so an in-bounds slice of it is itself.
 @propagate_inbounds function Base.view(data::DataF, index::PointIndex)
     @boundscheck checkbounds_single_point(parent(data), index)
@@ -292,6 +353,22 @@ end
         ),
     )
 end
+@noconsts @generated unchecked_view(bc::LazyDataLayout, index::PointIndex) = quote
+    Base.@_propagate_inbounds_meta
+    BOUNDS_CHECKS_FORCED && return view(bc, index)
+    args = getfield(bc, :args)
+    return Broadcast.Broadcasted(
+        getfield(bc, :style),
+        getfield(bc, :f),
+        Base.Cartesian.@ntuple(
+            $(length(bc.parameters[4].parameters)),
+            n -> let arg = getfield(args, n)
+                arg isa MaybeLazyDataLayout ?
+                unchecked_view(arg, Broadcast.newindex(arg, index)) : arg
+            end,
+        ),
+    )
+end
 @propagate_inbounds Base.view(bc::FusedMultiBroadcast, index::PointIndex) =
     FusedMultiBroadcast(
         unrolled_map(bc.pairs) do (dest, arg)
@@ -303,18 +380,42 @@ end
             )
         end,
     )
-
+@propagate_inbounds function unchecked_view(bc::FusedMultiBroadcast, index::PointIndex)
+    BOUNDS_CHECKS_FORCED && return view(bc, index)
+    return FusedMultiBroadcast(
+        unrolled_map(bc.pairs) do (dest, arg)
+            Base.@_propagate_inbounds_meta
+            Pair(
+                unchecked_view(dest, Broadcast.newindex(dest, index)),
+                arg isa MaybeLazyDataLayout ?
+                unchecked_view(arg, Broadcast.newindex(arg, index)) : arg,
+            )
+        end,
+    )
+end
 # Slices of zero-dimensional data are no-ops, without extra SubArray wrappers.
 @inline Base.view(data::DataLayout{<:Any, 0}, index::PointIndex) =
     unrolled_all(isone, Tuple(index)) ? data : Base.throw_boundserror(data, (index,))
+@inline function unchecked_view(data::DataLayout{<:Any, 0}, index::PointIndex)
+    BOUNDS_CHECKS_FORCED && return view(data, index)
+    return data
+end
 
 # A single-point slice of multidimensional data keeps its number of dimensions,
 # so single-point broadcasts are identified by their length instead of ndims.
 # One method per broadcast type, avoiding ambiguity with the PointIndex methods.
 @inline Base.view(bc::LazyDataLayout, ::CartesianIndex{0}) =
     isone(length(bc)) ? bc : Base.throw_boundserror(bc, (CartesianIndex(),))
+@inline function unchecked_view(bc::LazyDataLayout, index::CartesianIndex{0})
+    BOUNDS_CHECKS_FORCED && return view(bc, index)
+    return bc
+end
 @inline Base.view(bc::FusedMultiBroadcast, ::CartesianIndex{0}) =
     isone(length(bc)) ? bc : Base.throw_boundserror(bc, (CartesianIndex(),))
+@inline function unchecked_view(bc::FusedMultiBroadcast, index::CartesianIndex{0})
+    BOUNDS_CHECKS_FORCED && return view(bc, index)
+    return bc
+end
 
 @propagate_inbounds @noconsts Base.setindex!(
     data::DataLayout,
@@ -370,6 +471,11 @@ end
     Ni == Nj == Nh == 1 || return column_view(arg, i, j, h)
     @boundscheck i == j == h == 1 || throw(ArgumentError("DataLayout has only one column"))
     return arg
+end
+# A column at indices that are valid by construction (see slice_arg).
+@propagate_inbounds function unchecked_column(arg, i, j, h)
+    BOUNDS_CHECKS_FORCED && return column(arg, i, j, h)
+    return slice_arg(column, arg, i, j, h)
 end
 
 # Convenience methods for data with a single vertical level or a single

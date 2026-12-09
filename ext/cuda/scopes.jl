@@ -417,15 +417,12 @@ end
 
 # A unit range indexed at the positions in view_range is the same range of
 # positions shifted by its offset, which is zero for the Base.OneTo ranges
-# returned by eachindex.
-@inline function DataLayouts.subscope_index_view(
+# returned by eachindex. The positions are in range by construction.
+@inline DataLayouts.subscope_index_view(
     ::Union{ThisKernel, ThisCooperativeGroup},
     indices::AbstractUnitRange,
     view_range,
-)
-    @boundscheck checkbounds(indices, view_range)
-    return @inbounds indices[view_range]
-end
+) = DataLayouts.unchecked_getindex(indices, view_range)
 
 # The aligned bytes of a layout in an array from scoped_static_array, computed from its type
 # alone (the parent array's type, its base type, and the inferred size), so that the Val folds.

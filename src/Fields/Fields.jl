@@ -340,8 +340,16 @@ Base.@propagate_inbounds Base.setindex!(field::Field, val, index::PointIndex) =
     setindex!(field_values(field), val, index)
 Base.@propagate_inbounds Base.getindex(field::Field, index::PointIndex) =
     getindex(field_values(field), index)
+# The same at an index that is valid by construction (see DataLayouts.slice_arg).
+@inline DataLayouts.unchecked_getindex(field::Field, index::PointIndex) =
+    DataLayouts.unchecked_getindex(field_values(field), index)
 Base.@propagate_inbounds Base.view(field::Field, index::PointIndex) =
     Field(view(field_values(field), index), view(axes(field), index))
+Base.@propagate_inbounds DataLayouts.unchecked_view(field::Field, index::PointIndex) =
+    Field(
+        DataLayouts.unchecked_view(field_values(field), index),
+        DataLayouts.unchecked_view(axes(field), index),
+    )
 
 Base.getindex(field::Field, ::Colon) = field
 Base.view(field::Field, ::Colon) = field

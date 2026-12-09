@@ -592,6 +592,19 @@ Base.@propagate_inbounds function Base.getindex(
     range::Union{Base.OneTo, UnitRange}, sub::StridedRange,
 )
     @boundscheck checkbounds(range, sub)
+    return unchecked_index_subset(range, sub)
+end
+
+# Subset at positions that subscope_indices builds in range.
+@inline function unchecked_getindex(
+    range::Union{Base.OneTo, UnitRange}, sub::StridedRange,
+)
+    BOUNDS_CHECKS_FORCED && return range[sub]
+    return unchecked_index_subset(range, sub)
+end
+@inline function unchecked_index_subset(
+    range::Union{Base.OneTo, UnitRange}, sub::StridedRange,
+)
     I = typeof(sub.start)
     offset = first(range) % I - one(I)
     stop = max(min(sub.stop + offset, last(range) % I), zero(I))

@@ -22,6 +22,13 @@ import ..slab, ..column, ..level
 
 export DataScope, DataLayout, DataF, VIJFH, VIJHF, VIH1, IH1JH2
 
+# Under --check-bounds=yes (the default of Pkg.test), every unchecked accessor runs the checks
+# of its checked counterpart; package images are cached separately for that mode. Outside it, a
+# @boundscheck block inlined under @inbounds is dropped.
+@propagate_inbounds boundscheck_block_runs() = (@boundscheck return true; false)
+bounds_checks_forced() = @inbounds boundscheck_block_runs()
+const BOUNDS_CHECKS_FORCED = bounds_checks_forced()
+
 include("bitcast_struct.jl")
 include("struct_storage.jl")
 include("scopes.jl")
@@ -408,7 +415,7 @@ end
     1 <= i <= fieldcount(T) || throw(BoundsError(data, i))
     is_valid_basetype(eltype(parent(data)), fieldtype(T, i)) ||
         return Broadcast.broadcasted(Base.Fix2(getfield, i), data)
-    array = @inbounds struct_field_view(parent(data), T, Val(i), Val(f_dim(data)))
+    array = unchecked_struct_field_view(parent(data), T, Val(i), Val(f_dim(data)))
     # A field view keeps the layout's canonical size, and its base type is valid.
     return unchecked_rebuild(data, array, fieldtype(T, i))
 end
@@ -552,19 +559,19 @@ end
 )
 @inline function slice_arg(::typeof(level), data::VIJHWithF, v)
     (; Nv, Ni, Nj, Nh) = vijh_params(data)
-    Ni == Nj == Nh == 1 && return @inbounds view(data, CartesianIndex(v, 1, 1, 1))
+    Ni == Nj == Nh == 1 && return unchecked_view(data, CartesianIndex(v, 1, 1, 1))
     Nv == 1 && return data
     return unchecked_slice_view(data, (v:v, :, :, :); Nv = 1)
 end
 @inline function slice_arg(::typeof(slab), data::VIJHWithF, v, h)
     (; Nv, Ni, Nj, Nh) = vijh_params(data)
-    Ni == Nj == 1 && return @inbounds view(data, CartesianIndex(v, 1, 1, h))
+    Ni == Nj == 1 && return unchecked_view(data, CartesianIndex(v, 1, 1, h))
     Nv == Nh == 1 && return data
     return unchecked_slice_view(data, (v:v, :, :, h:h); Nv = 1, Nh = 1)
 end
 @inline function slice_arg(::typeof(column), data::VIJHWithF, i, j, h)
     (; Nv, Ni, Nj, Nh) = vijh_params(data)
-    Nv == 1 && return @inbounds view(data, CartesianIndex(1, i, j, h))
+    Nv == 1 && return unchecked_view(data, CartesianIndex(1, i, j, h))
     Ni == Nj == Nh == 1 && return data
     return unchecked_slice_view(data, (:, i:i, j:j, h:h); Ni = 1, Nj = 1, Nh = 1)
 end
