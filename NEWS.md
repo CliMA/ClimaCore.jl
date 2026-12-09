@@ -13,6 +13,9 @@ main
 - ![][badge-🐛bugfix] `InputOutput.HDF5Writer` with `overwrite = false` can write
   fields to an existing file: the grids already in it are reused when they
   match, and otherwise writing throws an error.
+- ![][badge-🐛bugfix] On GPUs of compute capability below 7.0 (such as the P100),
+  `DataLayouts.foreach_slice` and its variants ignore `maxregs`. For these GPUs,
+  ptxas miscompiles some capped kernels, whose results vary between runs.
 - ![][badge-✨feature/enhancement] `DataLayouts.foreach_slice` and its variants
   take a `maxwaves` keyword. On GPUs, it caps the number of waves of blocks in
   the kernel launch of a loop, as `maxregs` caps the registers per thread. A

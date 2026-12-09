@@ -356,9 +356,11 @@ change in future:
   - `Val(n)`: `n` registers per thread, for every kind of slice.
 
 Values that do not fit under the cap are spilled to local memory, so a cap suits some loop
-bodies and not others: a fused body of several finite difference statements over columns
-can run faster under a cap that keeps more of its blocks resident, while a pointwise
-expression that needs many registers runs slower under any cap. The cap is ignored on CPUs.
+bodies and not others: a fused body of several finite difference statements over columns can
+run faster under a cap that keeps more of its blocks resident, while a pointwise expression
+that needs many registers runs slower under any cap. The cap is ignored on CPUs. It is also
+ignored on GPUs of compute capability below 7.0, such as the P100. ptxas miscompiles some
+capped kernels for these GPUs, so their results vary between runs.
 
 On GPUs, `maxwaves` caps the number of waves of blocks in the kernel launch of a loop. One
 wave fills every multiprocessor at the occupancy of the kernel. If fewer waves give every

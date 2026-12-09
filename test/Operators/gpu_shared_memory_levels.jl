@@ -501,7 +501,9 @@ end
 
 @testset "register caps of foreach_slice" begin
     # No cap by default, for every kind of slice; the cap tested below is the count that
-    # keeps half of a multiprocessor's threads resident (64 on an A100).
+    # keeps half of a multiprocessor's threads resident (64 on an A100). On devices of
+    # compute capability below 7.0, every capped kernel gets a cap of 255 registers, which
+    # is no cap.
     attrs = CUDA_EXT.device_attributes()
     subblock = CUDA_EXT.ThisWarp()
     thread = DataLayouts.ThisThread()
@@ -510,8 +512,9 @@ end
     for level in (:auto, :none), scope in (subblock, thread)
         @test isnothing(CUDA_EXT.register_cap(Val(level), scope))
     end
-    @test CUDA_EXT.register_cap(Val(40), subblock) == 40
-    @test CUDA_EXT.register_cap(Val(40), thread) == 40
+    capped = CUDA.capability(CUDA.device()) >= v"7"
+    @test CUDA_EXT.register_cap(Val(40), subblock) == (capped ? 40 : 255)
+    @test CUDA_EXT.register_cap(Val(40), thread) == (capped ? 40 : 255)
 
     # Registers per thread of the one kernel that f launches.
     registers(f) = CUDA.registers(only(TU.recorded_kernels(f)))
@@ -538,7 +541,7 @@ end
     end
     for cap in (cap, cap - 16)
         (regs, values) = run_heavy(; maxregs = Val(cap))
-        @test regs <= cap
+        @test capped ? regs <= cap : regs > cap
         @test isequal(values, uncapped)
     end
     # A cap above the body's count leaves the choice to ptxas (which may shift the
@@ -557,7 +560,7 @@ end
         @test isequal(values, uncapped)
     end
     (regs, values) = run_heavy(; shmem = Val(:none), maxregs = Val(32))
-    @test regs <= 32 < uncapped_regs
+    @test capped ? regs <= 32 < uncapped_regs : regs > 32
     @test isequal(values, uncapped)
     @test_throws ArgumentError DataLayouts.foreach_column(
         heavy_body!, GPU.o, GPU.x, GPU.y; maxregs = Val(:device),
