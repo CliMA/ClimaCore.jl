@@ -7,9 +7,11 @@
 # Mass-weighted column projection and top-down flux integration
 # ----------------------------------------------------------------------------
 
+# Return a zero `SVector{2, FT}` seed for paired column reductions `(∑ J D, ∑ J ρ)`.
 struct _ZeroPair{FT} end
 @inline (::_ZeroPair{FT})(_) where {FT} = StaticArrays.SVector(zero(FT), zero(FT))
 
+# Pack cell-weighted `(J D, J ρ)` into an `SVector{2, FT}` for single-pass reduction.
 struct _WeightedPair{FT} end
 @inline (::_WeightedPair{FT})(J_k, D_k, ρ_k) where {FT} =
     StaticArrays.SVector(
@@ -17,6 +19,7 @@ struct _WeightedPair{FT} end
         convert(FT, J_k) * convert(FT, ρ_k),
     )
 
+# Projection coefficient `α = (∑ J D) / (∑ J ρ)` (zero when `∑ J ρ ≤ 0`).
 struct _PairRatio{FT} end
 @inline function (::_PairRatio{FT})(pair) where {FT}
     z = zero(FT)
@@ -24,14 +27,16 @@ struct _PairRatio{FT} end
     return ifelse(sum_Jρ <= z, z, sum_JD / sum_Jρ)
 end
 
+# Extensive projected cell tendency `J (D - α ρ)`.
 struct _ProjectedTendency{FT} end
 @inline function (::_ProjectedTendency{FT})(J_k, D_k, ρ_k, α) where {FT}
     return convert(FT, J_k) * muladd(-α, convert(FT, ρ_k), convert(FT, D_k))
 end
 
-struct _ProjectFluxDivKernel{FT} end
+# Per-column `foreach_column` functor computing `α = (∑ J D) / (∑ J ρ)`.
+struct _ProjectFluxDivOp{FT} end
 
-@inline function (::_ProjectFluxDivKernel{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
+@inline function (::_ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
     z = zero(FT)
     pair_zero = StaticArrays.SVector(z, z)
     zero_pair = _ZeroPair{FT}()
@@ -49,9 +54,10 @@ struct _ProjectFluxDivKernel{FT} end
     return nothing
 end
 
-struct _IntegrateMassFluxKernel{FT, IsCT3} end
+# Per-column `foreach_column` functor integrating `J (D - α ρ)` top-down into face fluxes.
+struct _IntegrateMassFluxOp{FT, IsCT3} end
 
-@inline function (::_IntegrateMassFluxKernel{FT, IsCT3})(
+@inline function (::_IntegrateMassFluxOp{FT, IsCT3})(
     ᶠF̃,
     ᶜD,
     ᶜρ,
@@ -117,7 +123,7 @@ function project_column_flux_divergence!(
     FT = Spaces.undertype(cspace)
     ᶜJ = Fields.local_geometry_field(cspace).J
     DataLayouts.foreach_column(
-        _ProjectFluxDivKernel{FT}(),
+        _ProjectFluxDivOp{FT}(),
         α,
         ᶜD,
         ᶜρ,
@@ -159,7 +165,7 @@ function integrate_column_mass_flux!(
     ᶠJ = Fields.local_geometry_field(fspace).J
     is_ct3 = eltype(ᶠF̃) <: Geometry.Contravariant3Vector
     DataLayouts.foreach_column(
-        _IntegrateMassFluxKernel{FT, is_ct3}(),
+        _IntegrateMassFluxOp{FT, is_ct3}(),
         ᶠF̃,
         ᶜD,
         ᶜρ,
@@ -566,19 +572,22 @@ end
     return nothing
 end
 
-struct _FusionTransportKernel{FT, M, NN}
+# Per-column `foreach_column` functor assembling the donor-cell matrix once and
+# advancing up to 8 tracers under mode `M` (`:none`, `:first_order`,
+# `:third_order`, or `:fct`).
+struct _TransportColumnOp{FT, M, NN}
     Δt::FT
     nonneg::NN
 end
 
-@inline function (kernel::_FusionTransportKernel{FT, :none})(
+@inline function (op::_TransportColumnOp{FT, :none})(
     ρχs::Tuple{Vararg{Any, N}},
     ρ_new,
     ᶜJ,
     ᶠlg,
     ᶠF̃,
 ) where {FT, N}
-    Δt = kernel.Δt
+    Δt = op.Δt
     z = zero(FT)
     ᶠset_zero = Operators.SetBoundaryOperator(;
         bottom = Operators.SetValue(z),
@@ -606,14 +615,14 @@ end
     return nothing
 end
 
-@inline function (kernel::_FusionTransportKernel{FT, :first_order})(
+@inline function (op::_TransportColumnOp{FT, :first_order})(
     ρχs,
     ρ_new,
     ᶜJ,
     ᶠlg,
     ᶠF̃,
 ) where {FT}
-    Δt = kernel.Δt
+    Δt = op.Δt
     z = zero(FT)
     ᶠset_zero = Operators.SetBoundaryOperator(;
         bottom = Operators.SetValue(z),
@@ -629,14 +638,14 @@ end
     return nothing
 end
 
-@inline function (kernel::_FusionTransportKernel{FT, :third_order})(
+@inline function (op::_TransportColumnOp{FT, :third_order})(
     ρχs,
     ρ_new,
     ᶜJ,
     ᶠlg,
     ᶠF̃,
 ) where {FT}
-    Δt = kernel.Δt
+    Δt = op.Δt
     z = zero(FT)
     o = one(FT)
     ᶠset_zero = Operators.SetBoundaryOperator(;
@@ -667,14 +676,14 @@ end
     return nothing
 end
 
-@inline function (kernel::_FusionTransportKernel{FT, :fct})(
+@inline function (op::_TransportColumnOp{FT, :fct})(
     ρχs,
     ρ_new,
     ᶜJ,
     ᶠlg,
     ᶠF̃,
 ) where {FT}
-    Δt = kernel.Δt
+    Δt = op.Δt
     z = zero(FT)
     o = one(FT)
     ᶠset_zero = Operators.SetBoundaryOperator(;
@@ -696,7 +705,7 @@ end
 
     _transport_chunks_fct!(
         ρχs,
-        kernel.nonneg,
+        op.nonneg,
         ᶜM,
         ρ_new,
         ᶜJ,
@@ -722,9 +731,12 @@ function _launch_transport_batch!(
     ::Val{M},
     mask,
 ) where {N, FT, M}
+    # At most 8 tracers per `foreach_column` launch, so that the
+    # `_transport_chunks_*!` functions split them into at most two `SVector`
+    # chunks (of 4 for `Float64`, one of 8 for `Float32`) without recursion.
     if N <= 8
         DataLayouts.foreach_column(
-            _FusionTransportKernel{FT, M, typeof(nonneg_tuple)}(Δt_ft, nonneg_tuple),
+            _TransportColumnOp{FT, M, typeof(nonneg_tuple)}(Δt_ft, nonneg_tuple),
             ρχs,
             ρ_new,
             ᶜJ,

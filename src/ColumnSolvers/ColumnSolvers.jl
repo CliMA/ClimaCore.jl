@@ -46,26 +46,31 @@ as zero.
 # Internal helpers and single-read F2C / C2F operators
 # ----------------------------------------------------------------------------
 
+# Named pointwise functors for the broadcasts inside `foreach_column` bodies,
+# shared by the diffusion and transport solves.
+
+# Convert a scalar argument to `FT`.
 struct _ToFT{FT} end
 @inline (::_ToFT{FT})(x) where {FT} = convert(FT, x)
 
+# Convert a face flux (scalar, rank-1 tensor, or `nothing`) to an extensive `FT` flux.
 struct _ToExtensiveFlux{FT} end
 @inline (::_ToExtensiveFlux{FT})(flux, lg) where {FT} =
     convert(FT, extensive_face_flux(flux, lg))
 
+# Pack scalar tracer values at one level into an `SVector{N, FT}` for batched solves.
 struct _PackSVector{FT} end
 @inline (::_PackSVector{FT})(xs...) where {FT} =
     StaticArrays.SVector(unrolled_map(_ToFT{FT}(), xs))
 
-struct _PackExtensiveFlux{FT} end
-@inline (::_PackExtensiveFlux{FT})(lg, fluxes...) where {FT} =
-    StaticArrays.SVector(unrolled_map(f -> convert(FT, extensive_face_flux(f, lg)), fluxes))
-
+# Extract component `i` of an `SVector` without capturing a closure variable.
 struct _GetComp
     i::Int
 end
 @inline (g::_GetComp)(v) = @inbounds v[g.i]
 
+# Convert a `Real` scalar argument (such as `Δt` or a scalar boundary flux) to `FT`,
+# leaving non-`Real` values (such as rank-1 `Geometry` vectors) unchanged.
 struct _ConvertScalarToSpace{FT} end
 @inline (::_ConvertScalarToSpace{FT})(x::Real) where {FT} = convert(FT, x)
 @inline (::_ConvertScalarToSpace{FT})(x) where {FT} = x
@@ -163,6 +168,8 @@ end
 # Implicit vertical diffusion
 # ----------------------------------------------------------------------------
 
+# Extensive face conductance `G = J g³³ w` of the face weight `w`, equal to
+# `Geometry.Jcontravariant3(Geometry.Covariant3Vector(w), lg)`.
 struct _FaceConductance{FT} end
 @inline (::_FaceConductance{FT})(lg, w) where {FT} =
     convert(FT, lg.J) * convert(FT, parent(lg.gⁱʲ)[end]) * convert(FT, w)
@@ -208,6 +215,9 @@ Base.@propagate_inbounds function Operators.stencil_interior(
     return MatrixFields.TridiagonalMatrixRow(sub, diag, sup)
 end
 
+# Split one per-tracer boundary-flux specification into `(field_arg, const_arg)`
+# so `foreach_column` slices 1-level `Fields.Field` arguments while scalar or
+# `nothing` constants travel in the callable struct.
 struct _SplitFluxArg{FT} end
 @inline function (::_SplitFluxArg{FT})(f::Fields.Field) where {FT}
     DataLayouts.nlevels(Fields.field_values(f)) == 1 || throw(
@@ -445,13 +455,15 @@ end
     return nothing
 end
 
-struct _FusionDiffusionKernel{FT, BF, TF}
+# Per-column `foreach_column` functor assembling `ᶠG` and `ᶜA` once and solving
+# up to 8 tracers in chunks.
+struct _DiffusionColumnOp{FT, BF, TF}
     Δt::FT
     bottom_const::BF
     top_const::TF
 end
 
-@inline function (kernel::_FusionDiffusionKernel{FT})(
+@inline function (op::_DiffusionColumnOp{FT})(
     ρχs,
     ρ,
     ᶜJ,
@@ -463,7 +475,7 @@ end
     top_fields,
     ᶠaccs,
 ) where {FT}
-    Δt = kernel.Δt
+    Δt = op.Δt
     z = zero(FT)
     ᶠset_zero = Operators.SetBoundaryOperator(;
         bottom = Operators.SetValue(z),
@@ -484,9 +496,9 @@ end
         ᶠlg_bot,
         ᶠlg_top,
         bot_fields,
-        kernel.bottom_const,
+        op.bottom_const,
         top_fields,
-        kernel.top_const,
+        op.top_const,
         ᶠaccs,
         Δt,
         _batch_chunk_size(FT),
@@ -510,9 +522,12 @@ function _launch_diffusion_batch!(
     Δt_ft::FT,
     mask,
 ) where {N, FT}
+    # At most 8 tracers per `foreach_column` launch, so that
+    # `_diffusion_solve_chunks!` splits them into at most two `SVector` chunks
+    # (of 4 for `Float64`, one of 8 for `Float32`) without recursion.
     if N <= 8
         DataLayouts.foreach_column(
-            _FusionDiffusionKernel(Δt_ft, bot_consts, top_consts),
+            _DiffusionColumnOp(Δt_ft, bot_consts, top_consts),
             ρχs,
             ρ,
             ᶜJ,
