@@ -1,9 +1,14 @@
 # Finite-difference operators for stretched-grid third-order upwind
 # reconstruction and Zalesak FCT flux limiting in fused `foreach_column` loops.
 
-# Zalesak flux-correction ratio `min(1, Q / P)` with branchless zero-demand guard.
-# Returns `1` where `P ≤ 0` or `Q ≥ P`, and `Q / P` otherwise (requires `Q ≥ 0`).
-@inline function _zalesak_ratio(P, Q)
+"""
+    zalesak_ratio(P, Q)
+
+Return the Zalesak flux-correction ratio `min(1, Q / P)` of a cell with the flux
+demand `P` and the capacity `Q ≥ 0`: `1` where `P ≤ 0` or `Q ≥ P`, and `Q / P`
+otherwise, without branches.
+"""
+@inline function zalesak_ratio(P, Q)
     FT = float(promote_type(typeof(P), typeof(Q)))
     P_ft = convert(FT, P)
     Q_ft = convert(FT, Q)
@@ -172,7 +177,7 @@ Base.@propagate_inbounds function stencil_interior(
     P_plus = max(z, A_bot) - min(z, A_top)
     P_minus = max(z, A_top) - min(z, A_bot)
 
-    return FCTRatios(_zalesak_ratio(P_plus, Q_plus), _zalesak_ratio(P_minus, Q_minus))
+    return FCTRatios(zalesak_ratio(P_plus, Q_plus), zalesak_ratio(P_minus, Q_minus))
 end
 
 """

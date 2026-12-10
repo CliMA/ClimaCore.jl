@@ -138,6 +138,7 @@ Finite-difference operators for stretched-grid third-order upwind reconstruction
 and conservative Zalesak flux-corrected transport in fused `foreach_column` loops.
 
 ```@docs
+zalesak_ratio
 FCTRatios
 Upwind3FaceIncrementC2F
 FCTCellRatios

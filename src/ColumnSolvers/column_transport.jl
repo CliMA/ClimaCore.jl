@@ -325,7 +325,7 @@ end
     ᶠdt_JF_wC,
 )
     ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     ᶜχL = @. zero(ρχ)
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
@@ -353,7 +353,7 @@ end
         )
     end
     ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     ᶜρχ_vec = Base.Broadcast.materialize(
         Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
     )
@@ -584,7 +584,7 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     to_ft = _ToFT{FT}()
     to_ext = _ToExtensiveFlux{FT}()
     ᶠinterp = Operators.InterpolateC2F(;
@@ -681,7 +681,7 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     to_ft = _ToFT{FT}()
     to_ext = _ToExtensiveFlux{FT}()
     donor_mat = _DonorMatrixF2C(Δt)

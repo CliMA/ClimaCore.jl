@@ -96,23 +96,31 @@ function _column_solve_spaces(ρχs, ρ, ᶠx, ρ_name, ᶠx_name)
     return cspace, fspace
 end
 
-# Face-to-center difference `ᶠx[k + 1/2] - ᶠx[k - 1/2]` reading `ᶠx` once.
-# Works for both scalar and `SVector`-valued face Fields.
-struct _FaceDifferenceF2C <: Operators.FiniteDifferenceOperator end
+"""
+    FaceDifferenceF2C()
 
-Operators.return_space(::_FaceDifferenceF2C, ᶠx) = Operators.f2c_space(ᶠx)
-Operators.return_eltype(::_FaceDifferenceF2C, ᶠx) = eltype(ᶠx)
-Operators.stencil_interior_width(::_FaceDifferenceF2C, ᶠx) =
+Finite-difference operator returning, at each cell center, the difference
+`ᶠx[k + 1/2] - ᶠx[k - 1/2]` of the scalar or `SVector`-valued face `Fields.Field`
+`ᶠx` across the cell, without metric factors or boundary conditions. Applied to
+an extensive face flux `JF`, it gives the flux divergence times the cell
+Jacobian. It reads `ᶠx` once per level in fused `DataLayouts.foreach_column`
+kernels.
+"""
+struct FaceDifferenceF2C <: Operators.FiniteDifferenceOperator end
+
+Operators.return_space(::FaceDifferenceF2C, ᶠx) = Operators.f2c_space(ᶠx)
+Operators.return_eltype(::FaceDifferenceF2C, ᶠx) = eltype(ᶠx)
+Operators.stencil_interior_width(::FaceDifferenceF2C, ᶠx) =
     ((-Operators.half, Operators.half),)
-Operators.reads_without_branching(::_FaceDifferenceF2C) = true
+Operators.reads_without_branching(::FaceDifferenceF2C) = true
 Base.@propagate_inbounds Operators.stencil_value(
-    op::_FaceDifferenceF2C,
+    op::FaceDifferenceF2C,
     space,
     idx,
     ᶠx,
 ) = Operators.stencil_interior(op, space, idx, ᶠx)
 Base.@propagate_inbounds Operators.stencil_interior(
-    ::_FaceDifferenceF2C,
+    ::FaceDifferenceF2C,
     space,
     idx,
     ᶠx,
@@ -253,7 +261,7 @@ end
     Δt::FT,
 ) where {FT}
     to_ft = _ToFT{FT}()
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     ᶠdiff = _CenterDifferenceC2F()
 
     lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
@@ -311,7 +319,7 @@ end
         )
     end
     to_ft = _ToFT{FT}()
-    ᶜdiff = _FaceDifferenceF2C()
+    ᶜdiff = FaceDifferenceF2C()
     ᶠdiff = _CenterDifferenceC2F()
 
     lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
