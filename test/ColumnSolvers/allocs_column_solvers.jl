@@ -57,6 +57,23 @@ import .TestUtilities as TU
             bottom_flux = (bot_field, FT(0.1)),
             top_flux = (nothing, top_field),
         )
+        ᶠjf = Fields.zeros(FT, Spaces.face_space(cspace))
+        TU.@test_zero_allocations ColumnSolvers.implicit_vertical_diffusion!(
+            ρχ_pair,
+            ᶜρ,
+            ᶠw,
+            Δt;
+            bottom_flux = (bot_field, FT(0.1)),
+            top_flux = (nothing, top_field),
+            face_flux = (ᶠjf, nothing),
+        )
+        TU.@test_zero_allocations ColumnSolvers.implicit_vertical_diffusion!(
+            ρχ_pair,
+            ᶜρ,
+            ᶠw,
+            Δt;
+            face_flux = ᶠjf,
+        )
 
         # Column mass-flux projection & integration (scalar and Contravariant3Vector).
         ᶜD = @. FT(1e-4) * cos(ᶜz / FT(2000))

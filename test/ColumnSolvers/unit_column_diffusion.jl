@@ -86,6 +86,7 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
         tol = FT == Float32 ? FT(5e-5) : FT(1e-11)
         for (bf, tf) in flux_cases
             ᶜρχ = copy(ᶜρχ_init)
+            ᶠjf = Fields.zeros(FT, fspace)
             ColumnSolvers.implicit_vertical_diffusion!(
                 ᶜρχ,
                 ᶜρ,
@@ -93,6 +94,7 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
                 Δt;
                 bottom_flux = bf,
                 top_flux = tf,
+                face_flux = ᶠjf,
             )
 
             jf_bot = ColumnSolvers.extensive_face_flux(bf, lg_bot)
@@ -100,6 +102,13 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
             ref = _dense_diffusion_reference(ρχ0_h, ρ_h, J_h, G_h, Δt, jf_bot, jf_top)
             got = vec(Array(parent(ᶜρχ)))
             @test got ≈ ref rtol = tol atol = tol
+
+            # The face-flux output holds the prescribed boundary fluxes, and its
+            # divergence is the realized update.
+            jf_h = vec(Array(parent(ᶠjf)))
+            @test jf_h[1] == FT(jf_bot)
+            @test jf_h[end] == FT(jf_top)
+            @test got ≈ ρχ0_h .- (Δt ./ J_h) .* diff(jf_h) rtol = 20 * eps(FT)
 
             m0 = sum(Float64.(J_h) .* Float64.(ρχ0_h))
             m1 = sum(Float64.(J_h) .* Float64.(got))
@@ -187,7 +196,13 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
         )
 
         # Batched multi-tracer solve must agree with individual single-tracer solves.
+        # Tracers 1 and 5 add their face fluxes to `ᶠjf_a`, tracer 9 (second outer
+        # batch) to `ᶠjf_b`, and the others have no flux output.
         ρχs_batched = map(copy, ρχ0s)
+        ᶠjf_a = Fields.zeros(FT, fspace)
+        ᶠjf_b = Fields.zeros(FT, fspace)
+        jf_outs =
+            (ᶠjf_a, nothing, nothing, nothing, ᶠjf_a, nothing, nothing, nothing, ᶠjf_b)
         ColumnSolvers.implicit_vertical_diffusion!(
             ρχs_batched,
             ᶜρ,
@@ -195,8 +210,15 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
             Δt;
             bottom_flux = bot_bcs,
             top_flux = top_bcs,
+            face_flux = jf_outs,
         )
         tol = FT == Float32 ? FT(5e-5) : FT(1e-11)
+        ᶠjf_a_ref = Fields.zeros(FT, fspace)
+        ᶠjf_b_ref = Fields.zeros(FT, fspace)
+        jf_refs = (
+            ᶠjf_a_ref, nothing, nothing, nothing, ᶠjf_a_ref, nothing, nothing, nothing,
+            ᶠjf_b_ref,
+        )
         for i in 1:9
             ᶜsingle = copy(ρχ0s[i])
             ColumnSolvers.implicit_vertical_diffusion!(
@@ -206,10 +228,40 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
                 Δt;
                 bottom_flux = bot_bcs[i],
                 top_flux = top_bcs[i],
+                face_flux = jf_refs[i],
             )
             @test Array(parent(ρχs_batched[i])) ≈ Array(parent(ᶜsingle)) rtol = tol atol =
                 tol
         end
+        jf_scale = maximum(abs, Array(parent(ᶠjf_a_ref)))
+        @test jf_scale > 0
+        @test Array(parent(ᶠjf_a)) ≈ Array(parent(ᶠjf_a_ref)) rtol = tol atol =
+            tol * jf_scale
+        @test Array(parent(ᶠjf_b)) ≈ Array(parent(ᶠjf_b_ref)) rtol = tol atol =
+            tol * jf_scale
+
+        # One accumulator for all tracers of a tuple receives the sum of their
+        # fluxes, and adds to its content on every call.
+        ρχ_pair = (copy(ρχ0s[1]), copy(ρχ0s[5]))
+        ᶠjf_sum = copy(ᶠjf_a_ref)
+        ColumnSolvers.implicit_vertical_diffusion!(
+            ρχ_pair,
+            ᶜρ,
+            ᶠw,
+            Δt;
+            bottom_flux = (bot_bcs[1], bot_bcs[5]),
+            top_flux = (top_bcs[1], top_bcs[5]),
+            face_flux = ᶠjf_sum,
+        )
+        @test Array(parent(ᶠjf_sum)) ≈ 2 .* Array(parent(ᶠjf_a_ref)) rtol = tol atol =
+            tol * jf_scale
+        @test_throws ArgumentError ColumnSolvers.implicit_vertical_diffusion!(
+            copy(ρχ0s[1]),
+            ᶜρ,
+            ᶠw,
+            Δt;
+            face_flux = copy(ᶜρ),
+        )
 
         # Empty tuple is a no-op; mismatched arguments throw ArgumentError.
         @test ColumnSolvers.implicit_vertical_diffusion!((), ᶜρ, ᶠw, Δt) === nothing

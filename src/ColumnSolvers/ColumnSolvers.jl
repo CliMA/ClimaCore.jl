@@ -213,8 +213,29 @@ end
 @inline (::_SplitFluxArg{FT})(::Nothing) where {FT} = ((), zero(FT))
 @inline (::_SplitFluxArg{FT})(x) where {FT} = ((), _ConvertScalarToSpace{FT}()(x))
 
+# Kernel argument of one `face_flux` entry: the accumulator `Fields.Field`, or
+# `()` for `nothing`.
+struct _FaceFluxArg{S}
+    fspace::S
+end
+@inline (::_FaceFluxArg)(::Nothing) = ()
+@inline function (arg::_FaceFluxArg)(ᶠacc::Fields.Field)
+    axes(ᶠacc) == arg.fspace || throw(
+        ArgumentError("face_flux Fields must live on Spaces.face_space(axes(ρ))"),
+    )
+    return ᶠacc
+end
+
 @inline _read_flux_scalar(field::Fields.Field, _) = @inbounds Fields.field_values(field)[]
 @inline _read_flux_scalar(::Tuple{}, val) = val
+
+# Add the realized extensive face flux `ᶠJF` to the accumulator of one tracer
+# (`()` for a tracer without one).
+@inline _add_face_flux!(::Tuple{}, ᶠJF) = nothing
+@inline function _add_face_flux!(ᶠacc, ᶠJF)
+    @. ᶠacc += ᶠJF
+    return nothing
+end
 
 @inline function _diffusion_solve_single!(
     ρχ,
@@ -228,6 +249,7 @@ end
     bot_const,
     top_field,
     top_const,
+    ᶠacc,
     Δt::FT,
 ) where {FT}
     to_ft = _ToFT{FT}()
@@ -252,6 +274,7 @@ end
     MatrixFields.single_field_solve!(ᶜδχ, ᶜA, ᶜrhs)
     ᶠJF = @. ᶠJF0 - ᶠG * ᶠdiff(ᶜδχ)
     @. ρχ -= (Δt / to_ft(ᶜJ)) * ᶜdiff(ᶠJF)
+    _add_face_flux!(ᶠacc, ᶠJF)
     return nothing
 end
 
@@ -267,6 +290,7 @@ end
     bot_consts::Tuple{Vararg{Any, K}},
     top_fields::Tuple{Vararg{Any, K}},
     top_consts::Tuple{Vararg{Any, K}},
+    ᶠaccs::Tuple{Vararg{Any, K}},
     Δt::FT,
 ) where {K, FT}
     if K == 1
@@ -282,6 +306,7 @@ end
             bot_consts[1],
             top_fields[1],
             top_consts[1],
+            ᶠaccs[1],
             Δt,
         )
     end
@@ -336,6 +361,7 @@ end
             ρχ = ρχs[i]
             get_i = _GetComp(i)
             @. ρχ -= get_i(ᶜΔρχ_vec)
+            _add_face_flux!(ᶠaccs[i], Base.Broadcast.broadcasted(get_i, ᶠJF_vec))
         end
     end
     return nothing
@@ -355,6 +381,7 @@ end
     bot_consts,
     top_fields,
     top_consts,
+    ᶠaccs,
     Δt,
     ::Val{ChunkMax},
 ) where {N, ChunkMax}
@@ -371,6 +398,7 @@ end
             bot_consts,
             top_fields,
             top_consts,
+            ᶠaccs,
             Δt,
         )
     else
@@ -386,6 +414,7 @@ end
             ntuple(j -> bot_consts[j], Val(ChunkMax)),
             ntuple(j -> top_fields[j], Val(ChunkMax)),
             ntuple(j -> top_consts[j], Val(ChunkMax)),
+            ntuple(j -> ᶠaccs[j], Val(ChunkMax)),
             Δt,
         )
         R = N - ChunkMax
@@ -401,6 +430,7 @@ end
             ntuple(j -> bot_consts[ChunkMax + j], Val(R)),
             ntuple(j -> top_fields[ChunkMax + j], Val(R)),
             ntuple(j -> top_consts[ChunkMax + j], Val(R)),
+            ntuple(j -> ᶠaccs[ChunkMax + j], Val(R)),
             Δt,
         )
     end
@@ -423,6 +453,7 @@ end
     ᶠw,
     bot_fields,
     top_fields,
+    ᶠaccs,
 ) where {FT}
     Δt = kernel.Δt
     z = zero(FT)
@@ -448,6 +479,7 @@ end
         kernel.bottom_const,
         top_fields,
         kernel.top_const,
+        ᶠaccs,
         Δt,
         _batch_chunk_size(FT),
     )
@@ -466,6 +498,7 @@ function _launch_diffusion_batch!(
     bot_consts,
     top_fields,
     top_consts,
+    ᶠaccs,
     Δt_ft::FT,
     mask,
 ) where {N, FT}
@@ -480,7 +513,8 @@ function _launch_diffusion_batch!(
             ᶠlg_top,
             ᶠw,
             bot_fields,
-            top_fields;
+            top_fields,
+            ᶠaccs;
             mask = mask,
         )
     else
@@ -496,6 +530,7 @@ function _launch_diffusion_batch!(
             ntuple(i -> bot_consts[i], Val(8)),
             ntuple(i -> top_fields[i], Val(8)),
             ntuple(i -> top_consts[i], Val(8)),
+            ntuple(i -> ᶠaccs[i], Val(8)),
             Δt_ft,
             mask,
         )
@@ -512,6 +547,7 @@ function _launch_diffusion_batch!(
             ntuple(i -> bot_consts[8 + i], Val(R)),
             ntuple(i -> top_fields[8 + i], Val(R)),
             ntuple(i -> top_consts[8 + i], Val(R)),
+            ntuple(i -> ᶠaccs[8 + i], Val(R)),
             Δt_ft,
             mask,
         )
@@ -520,7 +556,10 @@ function _launch_diffusion_batch!(
 end
 
 """
-    implicit_vertical_diffusion!(ρχs, ρ, ᶠw, Δt; bottom_flux = nothing, top_flux = nothing)
+    implicit_vertical_diffusion!(
+        ρχs, ρ, ᶠw, Δt;
+        bottom_flux = nothing, top_flux = nothing, face_flux = nothing,
+    )
 
 Advance one cell-center conserved scalar `Fields.Field` or a `Tuple` of `Fields.Field`s
 `ρχs` in place over step `Δt` by conservative backward-Euler vertical diffusion. Returns
@@ -545,6 +584,14 @@ Advance one cell-center conserved scalar `Fields.Field` or a `Tuple` of `Fields.
     horizontal boundary `Fields.Field` (one vertical level matching the horizontal layout of
     `ρ`), or—when `ρχs` is a `Tuple`—a matching-length `Tuple` mixing any of these per
     tracer.
+  - `face_flux`: accumulators of the realized face fluxes. Each may be `nothing` (no
+    output) or a scalar `Fields.Field` on `Spaces.face_space(axes(ρ))`, to which the solve
+    adds the upward-positive extensive flux `JF` of the tracer on every face, including
+    the prescribed boundary fluxes. When `ρχs` is a `Tuple`, a single `Fields.Field`
+    receives the sum of the fluxes of all tracers, and a matching-length `Tuple` assigns
+    one entry per tracer; entries may repeat a `Fields.Field`, which then receives the
+    sum of the fluxes of its tracers. The caller zeroes an accumulator to obtain the
+    flux of one solve.
 
 # Extended help
 
@@ -566,6 +613,7 @@ function implicit_vertical_diffusion!(
     Δt;
     bottom_flux = nothing,
     top_flux = nothing,
+    face_flux = nothing,
 )
     return implicit_vertical_diffusion!(
         (ρχ,),
@@ -574,6 +622,7 @@ function implicit_vertical_diffusion!(
         Δt;
         bottom_flux = (bottom_flux,),
         top_flux = (top_flux,),
+        face_flux = (face_flux,),
     )
 end
 
@@ -584,6 +633,7 @@ function implicit_vertical_diffusion!(
     Δt;
     bottom_flux = nothing,
     top_flux = nothing,
+    face_flux = nothing,
 ) where {N}
     N == 0 && return nothing
     cspace, fspace = _column_solve_spaces(ρχs, ρ, ᶠw, "ρ", "ᶠw")
@@ -599,6 +649,10 @@ function implicit_vertical_diffusion!(
     bot_consts = unrolled_map(last, bot_split)
     top_fields = unrolled_map(first, top_split)
     top_consts = unrolled_map(last, top_split)
+    ᶠaccs = unrolled_map(
+        _FaceFluxArg(fspace),
+        _per_tracer_tuple(face_flux, Val(N), "face_flux"),
+    )
 
     ᶜJ = Fields.local_geometry_field(cspace).J
     ᶠlg = Fields.local_geometry_field(fspace)
@@ -617,6 +671,7 @@ function implicit_vertical_diffusion!(
         bot_consts,
         top_fields,
         top_consts,
+        ᶠaccs,
         Δt_ft,
         Spaces.get_mask(cspace),
     )

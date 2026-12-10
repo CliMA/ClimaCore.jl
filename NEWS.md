@@ -13,7 +13,8 @@ main
   fusion-based column solvers built on `DataLayouts.foreach_column`,
   `Operators`, and batched `MatrixFields.single_field_solve!`:
   `implicit_vertical_diffusion!` (conservative backward-Euler vertical
-  diffusion with prescribed boundary fluxes), `implicit_vertical_transport!`
+  diffusion with prescribed boundary fluxes and an optional output of the
+  realized face fluxes), `implicit_vertical_transport!`
   (implicit donor-cell vertical transport with third-order antidiffusive flux
   and Zalesak FCT limiting), and `project_column_flux_divergence!` /
   `integrate_column_mass_flux!` (mass-weighted column projection and top-down
