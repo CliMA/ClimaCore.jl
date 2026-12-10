@@ -112,6 +112,7 @@ include("completion.jl")
 include("tensordivergence.jl")
 include("laplacians.jl")
 include("finitedifference.jl")
+include("fct_operators.jl")
 include("remapping.jl")
 include("integrals.jl")
 

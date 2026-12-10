@@ -131,3 +131,15 @@ column_integral_indefinite!
 column_reduce!
 column_accumulate!
 ```
+
+## Stretched-grid upwind and Zalesak FCT operators
+
+Finite-difference operators for stretched-grid third-order upwind reconstruction
+and conservative Zalesak flux-corrected transport in fused `foreach_column` loops.
+
+```@docs
+FCTRatios
+Upwind3FaceIncrementC2F
+FCTCellRatios
+FCTAntidiffusiveUpdate
+```
