@@ -68,6 +68,10 @@ Base.@propagate_inbounds function stencil_interior(
     c_lo = left_center_boundary_idx(space)
     c_hi = right_center_boundary_idx(space)
     F = convert(FT, column_value(ᶠJF, space, idx))
+    # Flow-oriented cell indices around face `idx` (`upward = F ≥ 0`):
+    #   - `c`: upwind-adjacent (donor) cell
+    #   - `d`: downwind-adjacent cell
+    #   - `u`: far-upwind cell (one cell further upwind than `c`)
     upward = F >= zero(FT)
     i_c_raw = ifelse(upward, idx - half, idx + half)
     i_d_raw = ifelse(upward, idx + half, idx - half)
@@ -82,8 +86,12 @@ Base.@propagate_inbounds function stencil_interior(
     χ_u = convert(FT, column_value(ᶜχ, space, i_u))
     h_c = convert(FT, column_value(ᶜh, space, i_c))
     h_d = convert(FT, column_value(ᶜh, space, i_d))
+    # Combined thickness of the two upwind cells `u` and `c`.
     h_uc = convert(FT, column_value(ᶜh, space, i_u)) + h_c
 
+    # `two_cell` is the exact linear face increment where no far-upwind cell `u`
+    # exists; `three_cell` is the stretched-grid quadratic finite-volume
+    # increment (reducing to `(-2 χ_u + 10 χ_c + 4 χ_d) / 12 - χ_c` when uniform).
     two_cell = h_c * (χ_d - χ_c) / (h_c + h_d)
     three_cell =
         (h_c / (h_uc + h_d)) *
