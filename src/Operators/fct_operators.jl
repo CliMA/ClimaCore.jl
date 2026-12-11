@@ -29,7 +29,8 @@ far-upwind cell exists, it falls back to the exact two-cell linear face incremen
 """
 struct Upwind3rdOrderFaceIncrementC2F <: FiniteDifferenceOperator end
 
-return_space(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) = Fields.shared_space(ᶠJF)
+return_space(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
+    check_faces(ᶠJF) && check_centers(ᶜχ, ᶜh) && Fields.shared_space(ᶠJF)
 return_eltype(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
     float(promote_type(eltype(ᶠJF), eltype(ᶜχ), eltype(ᶜh)))
 stencil_interior_width(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
@@ -107,7 +108,8 @@ struct FaceCourantC2F{FT} <: FiniteDifferenceOperator
     Δt::FT
 end
 
-return_space(::FaceCourantC2F, ᶠJF, ᶜmass) = Fields.shared_space(ᶠJF)
+return_space(::FaceCourantC2F, ᶠJF, ᶜmass) =
+    check_faces(ᶠJF) && check_centers(ᶜmass) && Fields.shared_space(ᶠJF)
 return_eltype(::FaceCourantC2F{FT}, ᶠJF, ᶜmass) where {FT} = FT
 stencil_interior_width(::FaceCourantC2F, ᶠJF, ᶜmass) = ((0, 0), (-half, half))
 reads_without_branching(::FaceCourantC2F) = true
@@ -152,7 +154,8 @@ to `max(χ_min, 0)`.
 struct FCTCellRatios{NonNeg} <: FiniteDifferenceOperator end
 FCTCellRatios(::Val{NonNeg}) where {NonNeg} = FCTCellRatios{NonNeg}()
 
-return_space(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face) = Fields.shared_space(ᶜχL)
+return_space(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face) =
+    check_centers(ᶜχL, ᶜχ0, ᶜmass) && check_faces(ᶠA, ᶠc_face) && Fields.shared_space(ᶜχL)
 function return_eltype(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)
     FT = float(
         promote_type(eltype(ᶜχL), eltype(ᶜχ0), eltype(ᶜmass), eltype(ᶠA), eltype(ᶠc_face)),
@@ -235,7 +238,8 @@ Boundary antidiffusive fluxes `ᶠA` are assumed zero.
 """
 struct FCTAntidiffusiveUpdate <: FiniteDifferenceOperator end
 
-return_space(::FCTAntidiffusiveUpdate, ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR) = Fields.shared_space(ᶜχL)
+return_space(::FCTAntidiffusiveUpdate, ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR) =
+    check_centers(ρ_new, ᶜχL, ᶜJ, ᶜR) && check_faces(ᶠA) && Fields.shared_space(ᶜχL)
 return_eltype(::FCTAntidiffusiveUpdate, ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR) =
     float(promote_type(eltype(ρ_new), eltype(ᶜχL), eltype(ᶜJ), eltype(ᶠA)))
 stencil_interior_width(::FCTAntidiffusiveUpdate, ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR) =

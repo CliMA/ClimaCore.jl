@@ -119,7 +119,8 @@ struct _DiffusionMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
     Δt::FT
 end
 
-Operators.return_space(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) = Fields.shared_space(ᶜρ)
+Operators.return_space(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+    Operators.check_faces(ᶠG) && Operators.check_centers(ᶜρ, ᶜJ) && Fields.shared_space(ᶜJ)
 Operators.return_eltype(::_DiffusionMatrixF2C{FT}, ᶠG, ᶜρ, ᶜJ) where {FT} =
     MatrixFields.TridiagonalMatrixRow{FT}
 Operators.stencil_interior_width(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =

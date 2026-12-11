@@ -183,7 +183,10 @@ struct _DonorMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
     Δt::FT
 end
 
-Operators.return_space(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) = Fields.shared_space(ᶜρ_new)
+Operators.return_space(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
+    Operators.check_faces(ᶠJF) &&
+    Operators.check_centers(ᶜρ_new, ᶜJ) &&
+    Fields.shared_space(ᶜJ)
 Operators.return_eltype(::_DonorMatrixF2C{FT}, ᶠJF, ᶜρ_new, ᶜJ) where {FT} =
     MatrixFields.TridiagonalMatrixRow{FT}
 Operators.stencil_interior_width(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
