@@ -247,7 +247,7 @@ end
 # `K == 1` path in separate helpers prevents Julia from boxing local variables
 # whose names also appear inside the `unrolled_foreach` closure below.
 @inline function _transport_single_first_order!(ρχ, ᶜM, ρ_new)
-    ᶜχL = @. zero(ρχ)
+    ᶜχL = Operators.register_similar(ρχ, eltype(ρχ))
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     @. ρχ = ρ_new * ᶜχL
     return nothing
@@ -263,7 +263,7 @@ end
         return _transport_single_first_order!(ρχs[1], ᶜM, ρ_new)
     end
     ᶜρχ_vec = PackSVector{FT}().(ρχs...)
-    ᶜχL_vec = @. zero(ᶜρχ_vec)
+    ᶜχL_vec = Operators.register_similar(ᶜρχ_vec, eltype(ᶜρχ_vec))
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i
         @inline
@@ -286,7 +286,7 @@ end
 )
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜdiff = Operators.FaceDifferenceF2C()
-    ᶜχL = @. zero(ρχ)
+    ᶜχL = Operators.register_similar(ρχ, eltype(ρχ))
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
     @. ρχ = muladd(ρ_new, ᶜχL, -(ᶜdiff(ᶠA)) / ᶜJ)
@@ -315,7 +315,7 @@ end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜdiff = Operators.FaceDifferenceF2C()
     ᶜρχ_vec = PackSVector{FT}().(ρχs...)
-    ᶜχL_vec = @. zero(ᶜρχ_vec)
+    ᶜχL_vec = Operators.register_similar(ᶜρχ_vec, eltype(ᶜρχ_vec))
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i
         @inline
@@ -345,7 +345,7 @@ end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
     ᶜfct_ratios = Operators.FCTCellRatios(nonneg)
-    ᶜχL = @. zero(ρχ)
+    ᶜχL = Operators.register_similar(ρχ, eltype(ρχ))
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
     fmin = floatmin(eltype(ᶜρ0))
@@ -385,7 +385,7 @@ end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
     ᶜρχ_vec = PackSVector{FT}().(ρχs...)
-    ᶜχL_vec = @. zero(ᶜρχ_vec)
+    ᶜχL_vec = Operators.register_similar(ᶜρχ_vec, eltype(ᶜρχ_vec))
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i
         @inline

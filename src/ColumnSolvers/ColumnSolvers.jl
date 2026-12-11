@@ -247,7 +247,7 @@ end
     ᶜχ = @. to_ft(ρχ) / to_ft(ρ)
     ᶠJF0 = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ))
     ᶜrhs = @. -Δt * ᶜdiff(ᶠJF0)
-    ᶜδχ = @. zero(ᶜrhs)
+    ᶜδχ = Operators.register_similar(ᶜrhs, eltype(ᶜrhs))
     MatrixFields.single_field_solve!(ᶜδχ, ᶜA, ᶜrhs)
     ᶠJF = @. ᶠJF0 - ᶠG * ᶠdiff(ᶜδχ)
     # One step of iterative refinement (see `_refine_face_flux!`).
@@ -328,7 +328,7 @@ end
     ᶜχ_vec = @. ᶜρχ_vec / to_ft(ρ)
     ᶠJF0_vec = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ_vec))
     ᶜrhs_vec = @. -Δt * ᶜdiff(ᶠJF0_vec)
-    ᶜδχ_vec = @. zero(ᶜrhs_vec)
+    ᶜδχ_vec = Operators.register_similar(ᶜrhs_vec, eltype(ᶜrhs_vec))
     MatrixFields.single_field_solve!(ᶜδχ_vec, ᶜA, ᶜrhs_vec)
     ᶠJF_vec = @. ᶠJF0_vec - ᶠG * ᶠdiff(ᶜδχ_vec)
     _refine_face_flux!(ᶠJF_vec, ᶜrhs_vec, ᶜδχ_vec, ᶜA, ᶠG, ρ, ᶜJ, Δt)
