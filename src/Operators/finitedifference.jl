@@ -2904,6 +2904,9 @@ Finite-difference operator returning, at each cell center, the difference
 across the cell, without metric factors or boundary conditions. Applied to an extensive
 face flux `JF`, it gives the flux divergence times the cell Jacobian. It reads `ᶠx` once
 per level in fused `DataLayouts.foreach_column` kernels.
+
+For a scalar field, the result equals the covariant component of [`GradientF2C`](@ref)
+without boundary conditions, which is not defined for `SVector`-valued fields.
 """
 struct FaceDifferenceF2C <: FiniteDifferenceOperator end
 
@@ -2923,6 +2926,10 @@ Finite-difference operator returning, at each interior face, the difference
 `ᶜx[f + 1/2] - ᶜx[f - 1/2]` of the scalar or `SVector`-valued center `Fields.Field` `ᶜx`
 across the face (`0` on boundary faces), without metric factors. It reads `ᶜx` once per
 level in fused `DataLayouts.foreach_column` kernels.
+
+For a scalar field, the result equals the covariant component of [`GradientC2F`](@ref)
+with zero `SetGradient` boundary conditions, which is not defined for `SVector`-valued
+fields.
 """
 struct CenterDifferenceC2F <: FiniteDifferenceOperator end
 
