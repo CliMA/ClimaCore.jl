@@ -117,7 +117,7 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
                   200 * eps(FT) * (abs(m0) + abs(expected_dm))
         end
 
-        # Constant specific scalar χ is preserved at large diffusion numbers (10^6).
+        # A constant specific scalar χ is preserved at diffusion number 10^6.
         ᶜχ_const = @. ᶜρ * FT(2.75)
         ᶠw_huge = @. FT(1e6) * ᶠw
         ColumnSolvers.implicit_vertical_diffusion!(ᶜχ_const, ᶜρ, ᶠw_huge, Δt)
@@ -164,7 +164,8 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
         ᶠw = @. FT(15) * (FT(0.1) + exp(-(ᶠz) / FT(5000)))
         Δt = FT(120)
 
-        # 9 tracers exercises both inner chunking (F64: 4+4+1) and outer >8 chunking (8+1).
+        # 9 tracers exercise inner chunking (F64: 4+4+1) and outer chunking of
+        # more than 8 (8+1).
         ρχ0s = ntuple(9) do i
             fi = FT(i)
             @. ᶜρ * (FT(0.5) * fi + sin(ᶜz / FT(2500) + fi))
@@ -195,9 +196,9 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
             nothing,
         )
 
-        # Batched multi-tracer solve must agree with individual single-tracer solves.
-        # Tracers 1 and 5 add their face fluxes to `ᶠjf_a`, tracer 9 (second outer
-        # batch) to `ᶠjf_b`, and the others have no flux output.
+        # The batched multi-tracer solve agrees with single-tracer solves.
+        # Tracers 1 and 5 add their face fluxes to `ᶠjf_a`, tracer 9 (second
+        # outer batch) to `ᶠjf_b`, and the others have no flux output.
         ρχs_batched = map(copy, ρχ0s)
         ᶠjf_a = Fields.zeros(FT, fspace)
         ᶠjf_b = Fields.zeros(FT, fspace)

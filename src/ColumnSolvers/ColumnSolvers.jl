@@ -52,12 +52,14 @@ as zero.
 struct _ToFT{FT} end
 @inline (::_ToFT{FT})(x) where {FT} = convert(FT, x)
 
-# Convert a face flux (scalar, rank-1 tensor, or `nothing`) to an extensive `FT` flux.
+# Convert a face flux (scalar, rank-1 tensor, or `nothing`) to an extensive
+# `FT` flux.
 struct _ToExtensiveFlux{FT} end
 @inline (::_ToExtensiveFlux{FT})(flux, lg) where {FT} =
     convert(FT, extensive_face_flux(flux, lg))
 
-# Pack scalar tracer values at one level into an `SVector{N, FT}` for batched solves.
+# Pack scalar tracer values at one level into an `SVector{N, FT}` for batched
+# solves.
 struct _PackSVector{FT} end
 @inline (::_PackSVector{FT})(xs...) where {FT} =
     StaticArrays.SVector(unrolled_map(_ToFT{FT}(), xs))
@@ -68,14 +70,15 @@ struct _GetComp
 end
 @inline (g::_GetComp)(v) = @inbounds v[g.i]
 
-# Convert a `Real` scalar argument (such as `Δt` or a scalar boundary flux) to `FT`,
-# leaving non-`Real` values (such as rank-1 `Geometry` vectors) unchanged.
+# Convert a `Real` scalar argument (such as `Δt` or a scalar boundary flux) to
+# `FT`, leaving non-`Real` values (such as rank-1 `Geometry` vectors) unchanged.
 struct _ConvertScalarToSpace{FT} end
 @inline (::_ConvertScalarToSpace{FT})(x::Real) where {FT} = convert(FT, x)
 @inline (::_ConvertScalarToSpace{FT})(x) where {FT} = x
 
 # Batch size for SVector-batched `MatrixFields.single_field_solve!` so that PCR
-# row exchanges stay within `:medium` shared memory on GPUs (66 B/thread on A100):
+# row exchanges stay within `:medium` shared memory on GPUs (66 B/thread on an
+# A100):
 #   Float32: (3 + 8) * 4 = 44 B/level <= 66 B
 #   Float64: (3 + 4) * 8 = 56 B/level <= 66 B
 @inline _batch_chunk_size(::Type{FT}) where {FT} = sizeof(FT) <= 4 ? Val(8) : Val(4)
@@ -322,7 +325,8 @@ end
 end
 
 # Non-recursive split into at most two chunks (outer launches cap `N <= 8` and
-# `ChunkMax >= 4`), avoiding Julia's inference cycle limit on recursive `Broadcast`.
+# `ChunkMax >= 4`), which avoids Julia's inference cycle limit on recursive
+# `Broadcast`.
 @inline function _diffusion_solve_chunks!(
     ρχs::Tuple{Vararg{Any, N}},
     ᶜA,

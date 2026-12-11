@@ -74,7 +74,8 @@ end
         )
         ᶜbot = Operators.BottomBiasedF2C()
         ᶜtop = Operators.TopBiasedF2C()
-        # Exact flux divergence D = -(JF_top - JF_bot) / J plus an unprojected α_true * ρ bias.
+        # Exact flux divergence D = -(JF_top - JF_bot) / J plus an unprojected
+        # bias α_true * ρ.
         α_true = FT(1.5e-5)
         ᶜD = @. -(ᶜtop(ᶠJF_true) - ᶜbot(ᶠJF_true)) / ᶜJ + α_true * ᶜρ
 
@@ -84,7 +85,7 @@ end
         α_got = Array(parent(α_field))[1]
         @test α_got ≈ α_true rtol = FT == Float32 ? FT(2e-4) : FT(1e-11)
 
-        # 2. Scalar extensive flux integration recovers ᶠJF_true including upper levels.
+        # 2. Scalar extensive flux integration recovers ᶠJF_true on all levels.
         ᶠJF_got = similar(ᶠJF_true)
         ColumnSolvers.integrate_column_mass_flux!(ᶠJF_got, ᶜD, ᶜρ)
         JF_true_h = vec(Array(parent(ᶠJF_true)))
@@ -199,7 +200,8 @@ end
         Δt = FT(60)
         ᶜρ0 = _consistent_rho0(ᶜρ_new, ᶠF̃_ct3, Δt)
 
-        # 9 tracers tests inner chunking (F64: 4+4+1) and outer >8 chunking (8+1).
+        # 9 tracers exercise inner chunking (F64: 4+4+1) and outer chunking of
+        # more than 8 (8+1).
         ρχ0s = ntuple(9) do i
             fi = FT(i)
             @. ᶜρ0 * (FT(1e-3) + FT(2e-3) * exp(-((ᶜz - FT(1500) * fi) / FT(3000))^2))
@@ -296,11 +298,11 @@ end
         FT = Float64
         errs_3rd = Float64[]
         errs_fct = Float64[]
-        # Smooth monotone profile `χ(z) = 0.5 + 0.4 * tanh((z - 0.5) / 0.15)` with
-        # exact cell averages `χ̄_k = (P(z_{k+1/2}) - P(z_{k-1/2})) / Δz`; taking one
-        # tiny step `Δt = 1e-7` isolates the spatial truncation error `O(Δz³)` from
-        # backward-Euler `O(Δt)` time error, and because the profile is monotone both
-        # `:third_order` and `:fct` converge at 3rd order.
+        # Smooth monotone profile `χ(z) = 0.5 + 0.4 * tanh((z - 0.5) / 0.15)`
+        # with exact cell averages `χ̄_k = (P(z_{k+1/2}) - P(z_{k-1/2})) / Δz`.
+        # One step of `Δt = 1e-7` isolates the spatial truncation error
+        # `O(Δz³)` from the backward-Euler `O(Δt)` error. The profile is
+        # monotone, so `:third_order` and `:fct` both converge at 3rd order.
         w_prof = 0.15
         χ_exact_fn(z) = 0.5 + 0.4 * tanh((z - 0.5) / w_prof)
         P_exact_fn(z) = 0.5 * z + 0.4 * w_prof * log(cosh((z - 0.5) / w_prof))
@@ -401,7 +403,8 @@ end
         )
 
         # Converging vertical fluxes with c_bot = c_top = 0.5 yield ρ0 == 0 at
-        # the convergence cell; FCT must stay finite, non-negative, and conservative.
+        # the convergence cell; FCT stays finite, nonnegative, and
+        # conservative.
         for FTc in (Float32, Float64)
             cspace_c, fspace_c = TU.ColumnFiniteDifferenceSpaces(FTc; zelem = 5, context)
             ᶜρ_c = fill(FTc(1.0), cspace_c)

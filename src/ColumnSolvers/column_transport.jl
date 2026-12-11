@@ -7,11 +7,11 @@
 # Mass-weighted column projection and top-down flux integration
 # ----------------------------------------------------------------------------
 
-# Return a zero `SVector{2, FT}` seed for paired column reductions `(∑ J D, ∑ J ρ)`.
+# Zero `SVector{2, FT}` seed for paired column reductions `(∑ J D, ∑ J ρ)`.
 struct _ZeroPair{FT} end
 @inline (::_ZeroPair{FT})(_) where {FT} = StaticArrays.SVector(zero(FT), zero(FT))
 
-# Pack cell-weighted `(J D, J ρ)` into an `SVector{2, FT}` for single-pass reduction.
+# Cell-weighted `(J D, J ρ)` as an `SVector{2, FT}` for one-pass reduction.
 struct _WeightedPair{FT} end
 @inline (::_WeightedPair{FT})(J_k, D_k, ρ_k) where {FT} =
     StaticArrays.SVector(
@@ -34,7 +34,7 @@ struct _ProjectedTendency{FT} end
     return convert(FT, J_k) * muladd(-α, convert(FT, ρ_k), convert(FT, D_k))
 end
 
-# Column sums `(∑ J D, ∑ J ρ)` in one reduction, on the first level of the column.
+# Column sums `(∑ J D, ∑ J ρ)` from one reduction, on the first level.
 @inline function _column_pair_sums(::Type{FT}, ᶜD, ᶜρ, ᶜJ) where {FT}
     z = zero(FT)
     zero_pair = _ZeroPair{FT}()
@@ -60,7 +60,8 @@ struct _ProjectFluxDivOp{FT} end
     return nothing
 end
 
-# Per-column `foreach_column` functor integrating `J (D - α ρ)` top-down into face fluxes.
+# Per-column `foreach_column` functor integrating `J (D - α ρ)` top-down into
+# face fluxes.
 struct _IntegrateMassFluxOp{FT, IsCT3} end
 
 @inline function (::_IntegrateMassFluxOp{FT, IsCT3})(
@@ -407,7 +408,8 @@ end
 end
 
 # Non-recursive split into at most two chunks (outer launches cap `N <= 8` and
-# `ChunkMax >= 4`), avoiding Julia's inference cycle limit on recursive `Broadcast`.
+# `ChunkMax >= 4`), which avoids Julia's inference cycle limit on recursive
+# `Broadcast`.
 @inline function _transport_chunks_first_order!(
     ρχs::Tuple{Vararg{Any, N}},
     ᶜM,

@@ -9,9 +9,9 @@ import ClimaCore: Fields, Spaces, Operators, Geometry, ColumnSolvers
 );
 import .TestUtilities as TU
 
-# Allocation regression gates for `ColumnSolvers` (`:allocs` tier): implicit
-# vertical diffusion, column mass-flux projection/integration, and implicit
-# vertical transport across all transport orders must not allocate on CPU.
+# Implicit vertical diffusion, column mass-flux projection and integration, and
+# implicit vertical transport of every order run without heap allocations on
+# CPUs.
 
 @testset "ColumnSolvers do not allocate" begin
     context = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded())
@@ -75,7 +75,8 @@ import .TestUtilities as TU
             face_flux = ᶠjf,
         )
 
-        # Column mass-flux projection & integration (scalar and Contravariant3Vector).
+        # Column mass-flux projection and integration (scalar and
+        # Contravariant3Vector).
         ᶜD = @. FT(1e-4) * cos(ᶜz / FT(2000))
         α_field = Fields.Field(FT, hspace)
         ᶠJF_got = Fields.Field(FT, fspace)
@@ -96,7 +97,8 @@ import .TestUtilities as TU
             ᶜρ,
         )
 
-        # Implicit vertical transport across all orders (single and paired tracers).
+        # Implicit vertical transport of every order (single and paired
+        # tracers).
         ᶠset_zero = Operators.SetBoundaryOperator(;
             bottom = Operators.SetValue(zero(FT)),
             top = Operators.SetValue(zero(FT)),

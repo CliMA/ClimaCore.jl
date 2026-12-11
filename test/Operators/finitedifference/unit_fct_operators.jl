@@ -1,5 +1,6 @@
-# Stretched-grid third-order upwind reconstruction and Zalesak FCT operators
-# for fused `foreach_column` loops on CPUs and GPUs.
+# The stretched-grid third-order upwind increment reconstructs the face values
+# of a cell-averaged quadratic exactly away from boundaries, and the Zalesak FCT
+# update conserves `∑ J ρχ` and keeps a nonnegative tracer nonnegative.
 using Test
 import ClimaComms
 ClimaComms.@import_required_backends
@@ -60,7 +61,8 @@ end
         z_f = vec(Array(parent(ᶠz)))
         nz = length(z_f) - 1
 
-        # Cell-averaged quadratic p(z) = a + b z + c z^2; primitive P(z) = a z + b/2 z^2 + c/3 z^3.
+        # Cell-averaged quadratic p(z) = a + b z + c z^2, with primitive
+        # P(z) = a z + b/2 z^2 + c/3 z^3.
         a, b, c = FT(1.5), FT(-2e-4), FT(3e-8)
         P(z) = a * z + (b / 2) * z^2 + (c / 3) * z^3
         p_val(z) = a + b * z + c * z^2
@@ -71,7 +73,8 @@ end
         ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
         tol = FT == Float32 ? FT(5e-5) : FT(1e-11)
 
-        # Upward flux: interior faces f = 3:nz have a far-upwind neighbor -> exact quadratic.
+        # Upward flux: interior faces f = 3:nz have a far-upwind neighbor, so
+        # the quadratic is exact.
         ᶠJF_pos = fill(FT(1), fspace)
         ᶠΔ_pos = @. ᶠupw3(ᶠJF_pos, ᶜχ, ᶜJ)
         Δ_pos_h = vec(Array(parent(ᶠΔ_pos)))
@@ -85,7 +88,8 @@ end
         @test Δ_pos_h[2] ≈ J_h[1] * (χ_cell_h[2] - χ_cell_h[1]) / (J_h[1] + J_h[2]) rtol =
             tol
 
-        # Downward flux: interior faces f = 2:(nz - 1) have a far-upwind neighbor.
+        # Downward flux: interior faces f = 2:(nz - 1) have a far-upwind
+        # neighbor.
         ᶠJF_neg = fill(FT(-1), fspace)
         ᶠΔ_neg = @. ᶠupw3(ᶠJF_neg, ᶜχ, ᶜJ)
         Δ_neg_h = vec(Array(parent(ᶠΔ_neg)))
@@ -100,7 +104,7 @@ end
         @test all(iszero, Array(parent(@. ᶠupw3(ᶠJF_pos, ᶜconst, ᶜJ))))
         @test all(iszero, Array(parent(@. ᶠupw3(ᶠJF_neg, ᶜconst, ᶜJ))))
 
-        # Edge case nz == 1 returns zero on both faces without out-of-bounds.
+        # With nz == 1, both faces are boundary faces and return zero.
         cspace1, fspace1 = TU.ColumnFiniteDifferenceSpaces(FT; zelem = 1, context)
         ᶠJF1 = fill(FT(1), fspace1)
         ᶜχ1 = fill(FT(2), cspace1)

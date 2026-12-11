@@ -99,7 +99,8 @@ Base.@propagate_inbounds function stencil_interior(
 
     # `two_cell` is the exact linear face increment where no far-upwind cell `u`
     # exists; `three_cell` is the stretched-grid quadratic finite-volume
-    # increment (reducing to `(-2 χ_u + 10 χ_c + 4 χ_d) / 12 - χ_c` when uniform).
+    # increment, which on a uniform grid is
+    # `(-2 χ_u + 10 χ_c + 4 χ_d) / 12 - χ_c`.
     two_cell = h_c * (χ_d - χ_c) / (h_c + h_d)
     three_cell =
         (h_c / (h_uc + h_d)) *
