@@ -14,7 +14,7 @@ import ClimaCore: DataLayouts, Spaces, Fields, Geometry, Operators, ColumnSolver
 )
 import .TestUtilities as TU
 
-function _consistent_rho0(ρ_new, ᶠF̃, Δt)
+function _consistent_rho0(ρ_new, ᶠmass_flux, Δt)
     cspace = axes(ρ_new)
     fspace = Spaces.face_space(cspace)
     FT = Spaces.undertype(cspace)
@@ -26,7 +26,7 @@ function _consistent_rho0(ρ_new, ᶠF̃, Δt)
     )
     ᶜbot = Operators.BottomBiasedF2C()
     ᶜtop = Operators.TopBiasedF2C()
-    ᶠJF = @. ᶠset_zero(ColumnSolvers.extensive_face_flux(ᶠF̃, ᶠlg))
+    ᶠJF = @. ᶠset_zero(ColumnSolvers.extensive_face_flux(ᶠmass_flux, ᶠlg))
     return @. ρ_new + (convert(FT, Δt) / ᶜJ) * (ᶜtop(ᶠJF) - ᶜbot(ᶠJF))
 end
 
@@ -95,10 +95,10 @@ end
         @test JF_got_h ≈ JF_true_h rtol = FT == Float32 ? FT(5e-4) : FT(1e-11)
 
         # 3. Contravariant3Vector integration satisfies J * u³ == JF.
-        ᶠF̃_ct3 = Fields.Field(Geometry.Contravariant3Vector{FT}, fspace)
-        ColumnSolvers.integrate_column_mass_flux!(ᶠF̃_ct3, ᶜD, ᶜρ)
+        ᶠmass_flux_ct3 = Fields.Field(Geometry.Contravariant3Vector{FT}, fspace)
+        ColumnSolvers.integrate_column_mass_flux!(ᶠmass_flux_ct3, ᶜD, ᶜρ)
         ᶠlg = Fields.local_geometry_field(fspace)
-        ᶠJF_from_ct3 = @. ColumnSolvers.extensive_face_flux(ᶠF̃_ct3, ᶠlg)
+        ᶠJF_from_ct3 = @. ColumnSolvers.extensive_face_flux(ᶠmass_flux_ct3, ᶠlg)
         @test Array(parent(ᶠJF_from_ct3)) ≈ Array(parent(ᶠJF_got)) rtol = 20 * eps(FT)
     end
 
@@ -196,9 +196,9 @@ end
         ᶠJF = @. ᶠset_zero(
             FT(1.2) * exp(-(ᶠz) / FT(7500)) * sin(FT(2π) * ᶠz / FT(15e3)) * FT(2.0),
         )
-        ᶠF̃_ct3 = @. Geometry.Contravariant3Vector(ᶠJF / ᶠJ)
+        ᶠmass_flux_ct3 = @. Geometry.Contravariant3Vector(ᶠJF / ᶠJ)
         Δt = FT(60)
-        ᶜρ0 = _consistent_rho0(ᶜρ_new, ᶠF̃_ct3, Δt)
+        ᶜρ0 = _consistent_rho0(ᶜρ_new, ᶠmass_flux_ct3, Δt)
 
         # 9 tracers exercise inner chunking (F64: 4+4+1) and outer chunking of
         # more than 8 (8+1).
@@ -224,7 +224,7 @@ end
             ColumnSolvers.implicit_vertical_transport!(
                 ρχs_batched,
                 ᶜρ_new,
-                ᶠF̃_ct3,
+                ᶠmass_flux_ct3,
                 Δt;
                 order = mode,
                 nonneg = nonnegs,
@@ -245,7 +245,7 @@ end
                 ColumnSolvers.implicit_vertical_transport!(
                     ᶜsingle,
                     ᶜρ_new,
-                    ᶠF̃_ct3,
+                    ᶠmass_flux_ct3,
                     Δt;
                     order = mode,
                     nonneg = nonnegs[i],

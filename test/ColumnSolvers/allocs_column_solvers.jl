@@ -80,7 +80,7 @@ import .TestUtilities as TU
         ᶜD = @. FT(1e-4) * cos(ᶜz / FT(2000))
         α_field = Fields.Field(FT, hspace)
         ᶠJF_got = Fields.Field(FT, fspace)
-        ᶠF̃_ct3 = Fields.Field(Geometry.Contravariant3Vector{FT}, fspace)
+        ᶠmass_flux_ct3 = Fields.Field(Geometry.Contravariant3Vector{FT}, fspace)
         TU.@test_zero_allocations ColumnSolvers.project_column_flux_divergence!(
             α_field,
             ᶜD,
@@ -92,7 +92,7 @@ import .TestUtilities as TU
             ᶜρ,
         )
         TU.@test_zero_allocations ColumnSolvers.integrate_column_mass_flux!(
-            ᶠF̃_ct3,
+            ᶠmass_flux_ct3,
             ᶜD,
             ᶜρ,
         )
@@ -103,12 +103,13 @@ import .TestUtilities as TU
             bottom = Operators.SetValue(zero(FT)),
             top = Operators.SetValue(zero(FT)),
         )
-        ᶠF̃_vel = @. Geometry.Contravariant3Vector(ᶠset_zero(FT(0.3) * sin(ᶠz / FT(2500))))
+        ᶠmass_flux_vel =
+            @. Geometry.Contravariant3Vector(ᶠset_zero(FT(0.3) * sin(ᶠz / FT(2500))))
         for mode in (Val(:none), Val(:first_order), Val(:third_order), Val(:fct))
             TU.@test_zero_allocations ColumnSolvers.implicit_vertical_transport!(
                 ρχ_pair[1],
                 ᶜρ,
-                ᶠF̃_vel,
+                ᶠmass_flux_vel,
                 Δt;
                 order = mode,
                 nonneg = Val(true),
@@ -116,7 +117,7 @@ import .TestUtilities as TU
             TU.@test_zero_allocations ColumnSolvers.implicit_vertical_transport!(
                 ρχ_pair,
                 ᶜρ,
-                ᶠF̃_vel,
+                ᶠmass_flux_vel,
                 Δt;
                 order = mode,
                 nonneg = (Val(false), Val(true)),

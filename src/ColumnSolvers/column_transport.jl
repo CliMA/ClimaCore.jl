@@ -65,7 +65,7 @@ end
 struct IntegrateMassFluxOp{FT, IsCT3} end
 
 @inline function (::IntegrateMassFluxOp{FT, IsCT3})(
-    ᶠF̃,
+    ᶠmass_flux,
     ᶜD,
     ᶜρ,
     ᶜJ,
@@ -85,9 +85,9 @@ struct IntegrateMassFluxOp{FT, IsCT3} end
     )
     if IsCT3
         to_ft = ToFT{FT}()
-        @. ᶠF̃ = Geometry.Contravariant3Vector(ᶠset_zero(ᶠJF) / to_ft(ᶠJ))
+        @. ᶠmass_flux = Geometry.Contravariant3Vector(ᶠset_zero(ᶠJF) / to_ft(ᶠJ))
     else
-        @. ᶠF̃ = ᶠset_zero(ᶠJF)
+        @. ᶠmass_flux = ᶠset_zero(ᶠJF)
     end
     return nothing
 end
@@ -131,21 +131,21 @@ function project_column_flux_divergence!(
 end
 
 """
-    integrate_column_mass_flux!(ᶠF̃, ᶜD, ᶜρ)
+    integrate_column_mass_flux!(ᶠmass_flux, ᶜD, ᶜρ)
 
 Project the cell-center density tendency `ᶜD` against density `ᶜρ` (removing the
 mass-weighted column mean `α = (∑ J_k D_k) / (∑ J_k ρ_k)`) and integrate
-`∂₃(JF) = -(D - α ρ)` top-down into the cell-face `Fields.Field` `ᶠF̃` with zero
+`∂₃(JF) = -(D - α ρ)` top-down into the cell-face `Fields.Field` `ᶠmass_flux` with zero
 bottom and top boundary fluxes (`JF_1 = JF_{n_z + 1} = 0`).
 
-If `eltype(ᶠF̃) <: Geometry.Contravariant3Vector`, writes `Contravariant3Vector(JF / ᶠJ)`
-so that `Geometry.Jcontravariant3(ᶠF̃, ᶠlg) == JF`; otherwise writes the scalar extensive
-flux `JF` directly. Executes in parallel via `Operators.column_reduce!` and
-`Operators.column_accumulate!` (`reverse = true`) inside `DataLayouts.foreach_column` with
-zero heap allocations on CPUs. Returns `nothing`.
+If `eltype(ᶠmass_flux) <: Geometry.Contravariant3Vector`, writes
+`Contravariant3Vector(JF / ᶠJ)` so that `Geometry.Jcontravariant3(ᶠmass_flux, ᶠlg) == JF`;
+otherwise writes the scalar extensive flux `JF` directly. Executes in parallel via
+`Operators.column_reduce!` and `Operators.column_accumulate!` (`reverse = true`) inside
+`DataLayouts.foreach_column` with zero heap allocations on CPUs. Returns `nothing`.
 """
 function integrate_column_mass_flux!(
-    ᶠF̃::Fields.Field,
+    ᶠmass_flux::Fields.Field,
     ᶜD::Fields.Field,
     ᶜρ::Fields.Field,
 )
@@ -155,15 +155,15 @@ function integrate_column_mass_flux!(
     axes(ᶜD) == cspace ||
         throw(ArgumentError("ᶜD must live on the same space as ᶜρ"))
     fspace = Spaces.face_space(cspace)
-    axes(ᶠF̃) == fspace ||
-        throw(ArgumentError("ᶠF̃ must live on Spaces.face_space(axes(ᶜρ))"))
+    axes(ᶠmass_flux) == fspace ||
+        throw(ArgumentError("ᶠmass_flux must live on Spaces.face_space(axes(ᶜρ))"))
     FT = Spaces.undertype(cspace)
     ᶜJ = Fields.local_geometry_field(cspace).J
     ᶠJ = Fields.local_geometry_field(fspace).J
-    is_ct3 = eltype(ᶠF̃) <: Geometry.Contravariant3Vector
+    is_ct3 = eltype(ᶠmass_flux) <: Geometry.Contravariant3Vector
     DataLayouts.foreach_column(
         IntegrateMassFluxOp{FT, is_ct3}(),
-        ᶠF̃,
+        ᶠmass_flux,
         ᶜD,
         ᶜρ,
         ᶜJ,
@@ -538,7 +538,7 @@ end
     ρ_new,
     ᶜJ,
     ᶠlg,
-    ᶠF̃,
+    ᶠmass_flux,
 ) where {FT, N}
     Δt = op.Δt
     z = zero(FT)
@@ -554,7 +554,7 @@ end
         top = Operators.Extrapolate(),
     )
 
-    ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
+    ᶠJF = @. ᶠset_zero(to_ext(ᶠmass_flux, ᶠlg))
     ᶜρ0 = @. to_ft(ρ_new) + (Δt / to_ft(ᶜJ)) * ᶜdiff(ᶠJF)
     unrolled_foreach(StaticOneTo(N)) do i
         @inline
@@ -573,7 +573,7 @@ end
     ρ_new,
     ᶜJ,
     ᶠlg,
-    ᶠF̃,
+    ᶠmass_flux,
 ) where {FT}
     Δt = op.Δt
     z = zero(FT)
@@ -584,7 +584,7 @@ end
     to_ext = ToExtensiveFlux{FT}()
     donor_mat = DonorMatrixF2C(Δt)
 
-    ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
+    ᶠJF = @. ᶠset_zero(to_ext(ᶠmass_flux, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
 
     _transport_chunks_first_order!(ρχs, ᶜM, ρ_new, Val(FT), _batch_chunk_size(FT))
@@ -596,7 +596,7 @@ end
     ρ_new,
     ᶜJ,
     ᶠlg,
-    ᶠF̃,
+    ᶠmass_flux,
 ) where {FT}
     Δt = op.Δt
     z = zero(FT)
@@ -610,7 +610,7 @@ end
     donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
-    ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
+    ᶠJF = @. ᶠset_zero(to_ext(ᶠmass_flux, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
     ᶜmass = @. to_ft(ᶜJ) * to_ft(ρ_new)
     ᶠc_face = @. face_cfl(ᶠJF, ᶜmass)
@@ -634,7 +634,7 @@ end
     ρ_new,
     ᶜJ,
     ᶠlg,
-    ᶠF̃,
+    ᶠmass_flux,
 ) where {FT}
     Δt = op.Δt
     z = zero(FT)
@@ -649,7 +649,7 @@ end
     donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
-    ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
+    ᶠJF = @. ᶠset_zero(to_ext(ᶠmass_flux, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
     ᶜmass = @. to_ft(ᶜJ) * to_ft(ρ_new)
     ᶠc_face = @. face_cfl(ᶠJF, ᶜmass)
@@ -679,7 +679,7 @@ function _launch_transport_batch!(
     ρ_new::Fields.Field,
     ᶜJ::Fields.Field,
     ᶠlg::Fields.Field,
-    ᶠF̃::Fields.Field,
+    ᶠmass_flux::Fields.Field,
     Δt_ft::FT,
     ::Val{M},
     mask,
@@ -694,7 +694,7 @@ function _launch_transport_batch!(
             ρ_new,
             ᶜJ,
             ᶠlg,
-            ᶠF̃;
+            ᶠmass_flux;
             mask = mask,
         )
     else
@@ -704,7 +704,7 @@ function _launch_transport_batch!(
             ρ_new,
             ᶜJ,
             ᶠlg,
-            ᶠF̃,
+            ᶠmass_flux,
             Δt_ft,
             Val(M),
             mask,
@@ -716,7 +716,7 @@ function _launch_transport_batch!(
             ρ_new,
             ᶜJ,
             ᶠlg,
-            ᶠF̃,
+            ᶠmass_flux,
             Δt_ft,
             Val(M),
             mask,
@@ -727,7 +727,7 @@ end
 
 """
     implicit_vertical_transport!(
-        ρχs, ρ_new, ᶠF̃, Δt;
+        ρχs, ρ_new, ᶠmass_flux, Δt;
         order = Val(:fct), nonneg = Val(false),
     )
 
@@ -742,7 +742,7 @@ third-order antidiffusive flux and Zalesak FCT limiting. Returns `nothing`.
     `ρ⁰ = ρ_new + (Δt / J) δ(JF)`, with `δ` the difference of face values across a cell.
   - `ρ_new`: post-transport cell-center density `Fields.Field` on a finite-difference or
     extruded space (`ρ_new > 0`).
-  - `ᶠF̃`: cell-face `Fields.Field` on `Spaces.face_space(axes(ρ_new))` giving the
+  - `ᶠmass_flux`: cell-face `Fields.Field` on `Spaces.face_space(axes(ρ_new))` giving the
     upward-positive mass flux on interior faces. May hold a rank-1
     `Geometry.AbstractTensor{1}` (such as `Geometry.Contravariant3Vector`, converted via
     `Geometry.Jcontravariant3`) or a scalar `Real` extensive flux `JF`. Boundary faces are
@@ -768,7 +768,7 @@ Thomas elimination on CPUs) with zero heap allocations on CPUs.
 function implicit_vertical_transport!(
     ρχ::Fields.Field,
     ρ_new::Fields.Field,
-    ᶠF̃::Fields.Field,
+    ᶠmass_flux::Fields.Field,
     Δt;
     order::Val{M} = Val(:fct),
     nonneg = Val(false),
@@ -776,7 +776,7 @@ function implicit_vertical_transport!(
     return implicit_vertical_transport!(
         (ρχ,),
         ρ_new,
-        ᶠF̃,
+        ᶠmass_flux,
         Δt;
         order = order,
         nonneg = nonneg,
@@ -786,7 +786,7 @@ end
 function implicit_vertical_transport!(
     ρχs::Tuple{Vararg{Fields.Field, N}},
     ρ_new::Fields.Field,
-    ᶠF̃::Fields.Field,
+    ᶠmass_flux::Fields.Field,
     Δt;
     order::Val{M} = Val(:fct),
     nonneg = Val(false),
@@ -795,7 +795,7 @@ function implicit_vertical_transport!(
     nonneg_tuple =
         unrolled_map(_validate_nonneg_flag, _per_tracer_tuple(nonneg, Val(N), "nonneg"))
     N == 0 && return nothing
-    cspace, fspace = _column_solve_spaces(ρχs, ρ_new, ᶠF̃, "ρ_new", "ᶠF̃")
+    cspace, fspace = _column_solve_spaces(ρχs, ρ_new, ᶠmass_flux, "ρ_new", "ᶠmass_flux")
     Δt_ft = ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
 
     _launch_transport_batch!(
@@ -804,7 +804,7 @@ function implicit_vertical_transport!(
         ρ_new,
         Fields.local_geometry_field(cspace).J,
         Fields.local_geometry_field(fspace),
-        ᶠF̃,
+        ᶠmass_flux,
         Δt_ft,
         order,
         Spaces.get_mask(cspace),
