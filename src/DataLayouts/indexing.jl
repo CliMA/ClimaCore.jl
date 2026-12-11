@@ -1,4 +1,4 @@
-const IndexableData = Union{DataLayout, MaybeFusedDataLayoutBroadcast}
+const IndexableData = MaybeLazyDataLayout
 const PointIndex = Union{Integer, CartesianIndex}
 
 # Check for a SubArray built by struct_field_view whose parent is IndexLinear
@@ -46,7 +46,7 @@ Base.IndexStyle(::Type{D}) where {D <: DataLayout} =
 # singleton dimensions, so reading such a layout at a linear index would go
 # out of range.
 @inline get_non_point_arg_tuple(arg) = is_non_point_arg(arg) ? (arg,) : ()
-@inline get_non_point_arg_tuple(bc::MaybeFusedDataLayoutBroadcast) =
+@inline get_non_point_arg_tuple(bc::LazyDataLayout) =
     unrolled_flatmap(get_non_point_arg_tuple, layout_args(bc))
 
 @inline function equal_layout_shapes(args)
@@ -59,7 +59,7 @@ end
 # layouts share a shape: each argument then converts a linear index as its own
 # layout requires. Layouts with different shapes require Cartesian indices,
 # which Broadcast.newindex projects onto singleton dimensions.
-@inline Base.IndexStyle(bc::MaybeFusedDataLayoutBroadcast) =
+@inline Base.IndexStyle(bc::LazyDataLayout) =
     equal_layout_shapes(layout_args(bc)) ? IndexLinear() : IndexCartesian()
 
 # The index style and indices of a tuple of layouts, found with unrolled functions, which take
@@ -292,17 +292,6 @@ end
         ),
     )
 end
-@propagate_inbounds Base.view(bc::FusedMultiBroadcast, index::PointIndex) =
-    FusedMultiBroadcast(
-        unrolled_map(bc.pairs) do (dest, arg)
-            Base.@_propagate_inbounds_meta
-            Pair(
-                view(dest, Broadcast.newindex(dest, index)),
-                arg isa MaybeLazyDataLayout ?
-                view(arg, Broadcast.newindex(arg, index)) : arg,
-            )
-        end,
-    )
 
 # Slices of zero-dimensional data are no-ops, without extra SubArray wrappers.
 @inline Base.view(data::DataLayout{<:Any, 0}, index::PointIndex) =
@@ -310,10 +299,7 @@ end
 
 # A single-point slice of multidimensional data keeps its number of dimensions,
 # so single-point broadcasts are identified by their length instead of ndims.
-# One method per broadcast type, avoiding ambiguity with the PointIndex methods.
 @inline Base.view(bc::LazyDataLayout, ::CartesianIndex{0}) =
-    isone(length(bc)) ? bc : Base.throw_boundserror(bc, (CartesianIndex(),))
-@inline Base.view(bc::FusedMultiBroadcast, ::CartesianIndex{0}) =
     isone(length(bc)) ? bc : Base.throw_boundserror(bc, (CartesianIndex(),))
 
 @propagate_inbounds @noconsts Base.setindex!(

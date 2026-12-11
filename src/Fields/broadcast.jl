@@ -338,23 +338,6 @@ Base.eachindex(arg::LazyFieldOrData, args::LazyFieldOrData...) =
     return dest
 end
 
-# Fused multi-broadcast entry point for Fields. The mask argument must be
-# constrained to DataMask because an unconstrained second argument makes this
-# ambiguous with copyto! methods that only constrain their second arguments,
-# like the ones for Lmul and Rmul in ArrayLayouts.
-@noconsts function Base.copyto!(
-    fmbc::FusedMultiBroadcast{T};
-    mask::DataLayouts.DataMask = get_mask(axes(first(fmbc.pairs).first)),
-) where {N, T <: NTuple{N, Pair{<:Field, <:Any}}}
-    fmb_data = FusedMultiBroadcast(
-        map(fmbc.pairs) do pair
-            bc = Base.Broadcast.instantiate(field_values(pair.second))
-            Pair(field_values(pair.first), bc)
-        end,
-    )
-    copyto!(fmb_data; mask)
-end
-
 # By default, broadcasted Vals are put in Refs, leading to type instabilities
 Base.Broadcast.broadcasted(
     ::typeof(Base.literal_pow),

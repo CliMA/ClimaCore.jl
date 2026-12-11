@@ -112,22 +112,7 @@ the same time are given different byte offsets of the scope's memory (see
     return similar_layout_at(D, T, B, offset, size(bc))
 end
 
-# Define a MultiBroadcastFusion type, FusedMultiBroadcast, and a corresponding
-# @fused macro, as outlined in https://github.com/CliMA/MultiBroadcastFusion.jl.
-@make_type FusedMultiBroadcast
-@make_fused fused_direct FusedMultiBroadcast fused_direct
-
-# Adapt does not descend into Base.Pair, so Adapt.@adapt_structure would leave
-# each pair's destination and broadcast unconverted (e.g. as CuArrays instead
-# of CuDeviceArrays in kernel arguments).
-Adapt.adapt_structure(to, fmb::FusedMultiBroadcast) = FusedMultiBroadcast(
-    unrolled_map(fmb.pairs) do pair
-        Pair(Adapt.adapt(to, pair.first), Adapt.adapt(to, pair.second))
-    end,
-)
-
 const MaybeLazyDataLayout = Union{DataLayout, LazyDataLayout}
-const MaybeFusedDataLayoutBroadcast = Union{LazyDataLayout, FusedMultiBroadcast}
 
 @inline is_layout_arg(::MaybeLazyDataLayout) = true
 @inline is_layout_arg(::Any) = false
@@ -145,10 +130,8 @@ the arguments of a broadcast expression.
 """
 @inline layout_args(bc::LazyDataLayout) =
     unrolled_flatmap(get_layout_arg_tuple, bc.args)
-@inline layout_args(bc::FusedMultiBroadcast) =
-    unrolled_flatmap(get_layout_arg_tuple, unrolled_flatten(bc.pairs))
 
-@inline DataScope(bc::MaybeFusedDataLayoutBroadcast) =
+@inline DataScope(bc::LazyDataLayout) =
     unrolled_mapreduce(DataScope, DataScope, layout_args(bc))
 
 @inline layout_type(::LazyDataLayout{D}) where {D} = D
@@ -194,16 +177,6 @@ the arguments of a broadcast expression.
     return isnothing(Nh) ? length(bc) ÷ (Nv * Ni * Nj) : Nh
 end
 
-# Forward size queries and primitives to the first layout in a fused broadcast.
-const DATA_LAYOUT_PRIMITIVES =
-    (:layout_type, :parent_type, :f_dim, :shape_params, :inferred_size, :nelems)
-for f in (:ndims, :length, :size, :axes, DATA_LAYOUT_PRIMITIVES...)
-    f_with_module_prefix = f in DATA_LAYOUT_PRIMITIVES ? f : :(Base.$f)
-    @eval @inline $f_with_module_prefix(bc::FusedMultiBroadcast) =
-        unrolled_allequal($f, unrolled_map(first, bc.pairs)) ? $f(first(first(bc.pairs))) :
-        throw(DimensionMismatch($("$f is inconsistent among fused broadcasts")))
-end
-
 """
     modify_args(f, bc, f_args...)
 
@@ -221,19 +194,12 @@ is replaced with `f(layout_arg, f_args...)`.
     end
     return Broadcast.Broadcasted(bc.style, bc.f, modified_args)
 end
-@propagate_inbounds function modify_args(f::F, bc::FusedMultiBroadcast, f_args...) where {F}
-    modified_pairs = unrolled_map(bc.pairs) do (dest, bc)
-        Base.@_propagate_inbounds_meta
-        Pair(f(dest, f_args...), bc isa MaybeLazyDataLayout ? f(bc, f_args...) : bc)
-    end
-    return FusedMultiBroadcast(modified_pairs)
-end
 
-@inline @noconsts reassign(bc::MaybeFusedDataLayoutBroadcast, scope) =
+@inline @noconsts reassign(bc::LazyDataLayout, scope) =
     modify_args(reassign, bc, scope)
-@propagate_inbounds level_view(bc::MaybeFusedDataLayoutBroadcast, v) =
+@propagate_inbounds level_view(bc::LazyDataLayout, v) =
     modify_args(level, bc, v)
-@propagate_inbounds slab_view(bc::MaybeFusedDataLayoutBroadcast, v, h) =
+@propagate_inbounds slab_view(bc::LazyDataLayout, v, h) =
     modify_args(slab, bc, v, h)
-@propagate_inbounds column_view(bc::MaybeFusedDataLayoutBroadcast, i, j, h) =
+@propagate_inbounds column_view(bc::LazyDataLayout, i, j, h) =
     modify_args(column, bc, i, j, h)

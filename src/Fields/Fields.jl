@@ -1,12 +1,9 @@
 module Fields
 
 import ClimaComms
-import MultiBroadcastFusion as MBF
 import ..slab, ..column, ..level
 import ..DebugOnly: call_post_op_callback, post_op_callback
 import ..DataLayouts: DataLayouts, DataLayout, DataStyle, PointIndex
-# `@fused_direct` is unused here, but re-exposed as `Fields.@fused_direct` for users
-import ..DataLayouts: FusedMultiBroadcast, @fused_direct
 import ..Domains
 import ..Topologies
 import ..Quadratures

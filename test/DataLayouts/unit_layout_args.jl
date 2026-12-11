@@ -8,10 +8,10 @@ ClimaComms.@import_required_backends
 # implementations must not trigger inference's recursion-widening heuristics,
 # since widened code requires dynamic dispatch and heap allocation, neither of
 # which can be compiled for GPUs. The heuristics are only triggered during GPU
-# compilation of wide or complexly typed broadcast expressions, like the fused
+# compilation of wide or complexly typed broadcast expressions, like the
 # parameterization broadcasts in ClimaAtmos (CPU inference checks like JET do
 # not detect them, even for the argument tuples that break GPU compilation), so
-# the fused broadcasts below are materialized at the original failure's scale
+# the wide broadcasts below are materialized at the original failure's scale
 # and this file is run in a 1-GPU Buildkite job. The implementation pattern
 # itself is guarded by the "Kernel-reachable unrolled functions" test in
 # test/aqua.jl.
@@ -50,16 +50,10 @@ new_point_data(::Type{T} = FT) where {T} = DataLayouts.DataF{T}(A)
             Base.broadcasted(-, new_data(), new_point_data()),
         ),
     )
-    fused_bc = DataLayouts.FusedMultiBroadcast((
-        Pair(new_data(), wide_bc),
-        Pair(new_data(), nested_bc),
-        Pair(new_point_data(), Base.broadcasted(+, new_point_data(), FT(1))),
-    ))
 
     @testset "layout_args" begin
         @test length(DataLayouts.layout_args(wide_bc)) == 18
         @test length(DataLayouts.layout_args(nested_bc)) == 2
-        @test length(DataLayouts.layout_args(fused_bc)) == 6
     end
 
     @testset "equal_layout_shapes" begin
@@ -105,56 +99,36 @@ end
     @test all(==(FT(16 + 2 + 1 + 2)), parent(dest))
 end
 
-# Materialize fused broadcasts whose statements mix 0-dimensional and
-# 3-dimensional layouts of heterogeneous element types, mirroring the fused
-# EDMFX cloud fraction broadcasts in ClimaAtmos AMIP runs. Heterogeneous
-# element types also guard against union-typed accumulators in the argument
-# traversal functions, which only widen when the layout types differ, so each
-# fused broadcast below mixes both element types. The statements are split
-# into two fused broadcasts because a single one exceeds the 4 KiB kernel
-# parameter limit of sm_60 GPUs (newer architectures allow 32 KiB). The fused
-# results are compared against unfused reference results, so the expected
-# values do not need to be hand-computed.
-@testset "materialize wide heterogeneous fused broadcast" begin
+# Materialize wide broadcasts whose arguments mix 0-dimensional and
+# 3-dimensional layouts of heterogeneous element types, mirroring the wide
+# parameterization broadcasts in ClimaAtmos AMIP runs. Heterogeneous element
+# types also guard against union-typed accumulators in the argument traversal
+# functions, which only widen when the layout types differ, so each broadcast
+# below mixes both element types across 0D and 3D layouts. The results are
+# compared against step-by-step reference broadcasts so the expected values do
+# not need to be hand-computed.
+@testset "materialize wide heterogeneous broadcast" begin
     (a1, a2, a3, a4, a5, a6, a7, a8) =
         ntuple(i -> fill!(new_data(), FT(i)), 8)
     (c1, c2, c3, c4) = ntuple(i -> fill!(new_data(CT), CT(i, 2i)), 4)
     pf = fill!(new_point_data(), FT(2))
     pc = fill!(new_point_data(CT), CT(1, 1))
-    (d1, d2, d3, d4, d5, d6, d7, d8) = ntuple(_ -> new_data(), 8)
     (dc1, dc2) = ntuple(_ -> new_data(CT), 2)
-    (r1, r2, r3, r4, r5, r6, r7, r8) = ntuple(_ -> new_data(), 8)
+    (rf1, rf2) = ntuple(_ -> new_data(), 2)
     (rc1, rc2) = ntuple(_ -> new_data(CT), 2)
 
-    DataLayouts.@fused_direct begin
-        @. d1 = a1 + pf * a2 - a3 + a4 * a5 - a6 + a7 * a8
-        @. d2 = a2 - pf + a3 * (a4 - a5) + a6 - a7
-        @. d3 = pf * (a1 + a3) - a4 + a5 * a6 + a8
-        @. d4 = a1 * a2 + a3 * a4 + a5 * a6 + a7 * a8 - pf
-        @. dc1 = c1 + pc * c2 - c3 * c4
-    end
-    DataLayouts.@fused_direct begin
-        @. d5 = (a1 - a2) * (a3 - a4) + (a5 - a6) * (a7 - a8)
-        @. d6 = a1 - a4 + pf * (a2 + a6 - a8)
-        @. d7 = a7 * pf - a5 + a3 * a1
-        @. d8 = a8 + a6 * (a2 - pf) - a4 * a2
-        @. dc2 = c2 * c3 - pc + c1 - c4
-    end
-    @. r1 = a1 + pf * a2 - a3 + a4 * a5 - a6 + a7 * a8
-    @. r2 = a2 - pf + a3 * (a4 - a5) + a6 - a7
-    @. r3 = pf * (a1 + a3) - a4 + a5 * a6 + a8
-    @. r4 = a1 * a2 + a3 * a4 + a5 * a6 + a7 * a8 - pf
-    @. r5 = (a1 - a2) * (a3 - a4) + (a5 - a6) * (a7 - a8)
-    @. r6 = a1 - a4 + pf * (a2 + a6 - a8)
-    @. r7 = a7 * pf - a5 + a3 * a1
-    @. r8 = a8 + a6 * (a2 - pf) - a4 * a2
-    @. rc1 = c1 + pc * c2 - c3 * c4
-    @. rc2 = c2 * c3 - pc + c1 - c4
+    @. dc1 =
+        (a1 + pf * a2 - a3 + a4 * a5 - a6 + a7 * a8) + (c1 + pc * c2 - c3 * c4)
+    @. dc2 =
+        ((a1 - a2) * (a3 - a4) + (a5 - a6) * (a7 - a8) + pf) +
+        (c2 * c3 - pc + c1 - c4)
 
-    fused_and_reference_pairs =
-        ((d1, r1), (d2, r2), (d3, r3), (d4, r4), (d5, r5), (d6, r6), (d7, r7),
-            (d8, r8), (dc1, rc1), (dc2, rc2))
-    for (dest, reference_dest) in fused_and_reference_pairs
+    @. rf1 = a1 + pf * a2 - a3 + a4 * a5 - a6 + a7 * a8
+    @. rc1 = rf1 + (c1 + pc * c2 - c3 * c4)
+    @. rf2 = (a1 - a2) * (a3 - a4) + (a5 - a6) * (a7 - a8) + pf
+    @. rc2 = rf2 + (c2 * c3 - pc + c1 - c4)
+
+    for (dest, reference_dest) in ((dc1, rc1), (dc2, rc2))
         @test Array(parent(dest)) == Array(parent(reference_dest))
     end
 end
