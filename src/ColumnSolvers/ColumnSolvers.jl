@@ -49,32 +49,32 @@ as zero.
 # shared by the diffusion and transport solves.
 
 # Convert a scalar argument to `FT`.
-struct _ToFT{FT} end
-@inline (::_ToFT{FT})(x) where {FT} = convert(FT, x)
+struct ToFT{FT} end
+@inline (::ToFT{FT})(x) where {FT} = convert(FT, x)
 
 # Convert a face flux (scalar, rank-1 tensor, or `nothing`) to an extensive
 # `FT` flux.
-struct _ToExtensiveFlux{FT} end
-@inline (::_ToExtensiveFlux{FT})(flux, lg) where {FT} =
+struct ToExtensiveFlux{FT} end
+@inline (::ToExtensiveFlux{FT})(flux, lg) where {FT} =
     convert(FT, extensive_face_flux(flux, lg))
 
 # Pack scalar tracer values at one level into an `SVector{N, FT}` for batched
 # solves.
-struct _PackSVector{FT} end
-@inline (::_PackSVector{FT})(xs...) where {FT} =
-    StaticArrays.SVector(unrolled_map(_ToFT{FT}(), xs))
+struct PackSVector{FT} end
+@inline (::PackSVector{FT})(xs...) where {FT} =
+    StaticArrays.SVector(unrolled_map(ToFT{FT}(), xs))
 
 # Extract component `i` of an `SVector` without capturing a closure variable.
-struct _GetComp
+struct GetComp
     i::Int
 end
-@inline (g::_GetComp)(v) = @inbounds v[g.i]
+@inline (g::GetComp)(v) = @inbounds v[g.i]
 
 # Convert a `Real` scalar argument (such as `Δt` or a scalar boundary flux) to
 # `FT`, leaving non-`Real` values (such as rank-1 `Geometry` vectors) unchanged.
-struct _ConvertScalarToSpace{FT} end
-@inline (::_ConvertScalarToSpace{FT})(x::Real) where {FT} = convert(FT, x)
-@inline (::_ConvertScalarToSpace{FT})(x) where {FT} = x
+struct ConvertScalarToSpace{FT} end
+@inline (::ConvertScalarToSpace{FT})(x::Real) where {FT} = convert(FT, x)
+@inline (::ConvertScalarToSpace{FT})(x) where {FT} = x
 
 # Batch size for SVector-batched `MatrixFields.single_field_solve!` so that PCR
 # row exchanges stay within `:medium` shared memory on GPUs (66 B/thread on an
@@ -109,27 +109,27 @@ end
 
 # Extensive face conductance `G = J g³³ w` of the face weight `w`, equal to
 # `Geometry.Jcontravariant3(Geometry.Covariant3Vector(w), lg)`.
-struct _FaceConductance{FT} end
-@inline (::_FaceConductance{FT})(lg, w) where {FT} =
+struct FaceConductance{FT} end
+@inline (::FaceConductance{FT})(lg, w) where {FT} =
     convert(FT, lg.J) * convert(FT, parent(lg.gⁱʲ)[end]) * convert(FT, w)
 
 # Symmetric backward-Euler diffusion tridiagonal row from interior face
 # conductances `ᶠG` (0 on boundary faces), reading `ᶠG` once in shared memory.
-struct _DiffusionMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
+struct DiffusionMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
     Δt::FT
 end
 
-Operators.return_space(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+Operators.return_space(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
     Operators.check_faces(ᶠG) && Operators.check_centers(ᶜρ, ᶜJ) && Fields.shared_space(ᶜJ)
-Operators.return_eltype(::_DiffusionMatrixF2C{FT}, ᶠG, ᶜρ, ᶜJ) where {FT} =
+Operators.return_eltype(::DiffusionMatrixF2C{FT}, ᶠG, ᶜρ, ᶜJ) where {FT} =
     MatrixFields.TridiagonalMatrixRow{FT}
-Operators.stencil_interior_width(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+Operators.stencil_interior_width(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
     ((-Operators.half, Operators.half), (0, 0), (0, 0))
-Operators.reads_without_branching(::_DiffusionMatrixF2C) = true
-Operators.reads_neighbors(::_DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+Operators.reads_without_branching(::DiffusionMatrixF2C) = true
+Operators.reads_neighbors(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
     (Val(true), Val(false), Val(false))
 Base.@propagate_inbounds Operators.stencil_value(
-    op::_DiffusionMatrixF2C,
+    op::DiffusionMatrixF2C,
     space,
     idx,
     ᶠG,
@@ -137,7 +137,7 @@ Base.@propagate_inbounds Operators.stencil_value(
     ᶜJ,
 ) = Operators.stencil_interior(op, space, idx, ᶠG, ᶜρ, ᶜJ)
 Base.@propagate_inbounds function Operators.stencil_interior(
-    op::_DiffusionMatrixF2C{FT},
+    op::DiffusionMatrixF2C{FT},
     space,
     idx,
     ᶠG,
@@ -158,8 +158,8 @@ end
 # Split one per-tracer boundary-flux specification into `(field_arg, const_arg)`
 # so `foreach_column` slices 1-level `Fields.Field` arguments while scalar or
 # `nothing` constants travel in the callable struct.
-struct _SplitFluxArg{FT} end
-@inline function (::_SplitFluxArg{FT})(f::Fields.Field) where {FT}
+struct SplitFluxArg{FT} end
+@inline function (::SplitFluxArg{FT})(f::Fields.Field) where {FT}
     DataLayouts.nlevels(Fields.field_values(f)) == 1 || throw(
         ArgumentError(
             "Boundary flux Field must have 1 vertical level, got \
@@ -168,16 +168,16 @@ struct _SplitFluxArg{FT} end
     )
     return (f, nothing)
 end
-@inline (::_SplitFluxArg{FT})(::Nothing) where {FT} = ((), zero(FT))
-@inline (::_SplitFluxArg{FT})(x) where {FT} = ((), _ConvertScalarToSpace{FT}()(x))
+@inline (::SplitFluxArg{FT})(::Nothing) where {FT} = ((), zero(FT))
+@inline (::SplitFluxArg{FT})(x) where {FT} = ((), ConvertScalarToSpace{FT}()(x))
 
 # Kernel argument of one `face_flux` entry: the accumulator `Fields.Field`, or
 # `()` for `nothing`.
-struct _FaceFluxArg{S}
+struct FaceFluxArg{S}
     fspace::S
 end
-@inline (::_FaceFluxArg)(::Nothing) = ()
-@inline function (arg::_FaceFluxArg)(ᶠacc::Fields.Field)
+@inline (::FaceFluxArg)(::Nothing) = ()
+@inline function (arg::FaceFluxArg)(ᶠacc::Fields.Field)
     axes(ᶠacc) == arg.fspace || throw(
         ArgumentError("face_flux Fields must live on Spaces.face_space(axes(ρ))"),
     )
@@ -205,7 +205,7 @@ end
 # Refinement brings it to `5e-7` at `r = 10³` and `1e-5` at `r = 10⁴`, below
 # Thomas elimination without refinement (`r ε`).
 @inline function _refine_face_flux!(ᶠJF, ᶜres, ᶜδχ, ᶜA, ᶠG, ρ, ᶜJ, Δt::FT) where {FT}
-    to_ft = _ToFT{FT}()
+    to_ft = ToFT{FT}()
     ᶜdiff = Operators.FaceDifferenceF2C()
     ᶠdiff = Operators.CenterDifferenceC2F()
     @. ᶜres = -(to_ft(ᶜJ) * to_ft(ρ)) * ᶜδχ - Δt * ᶜdiff(ᶠJF)
@@ -229,7 +229,7 @@ end
     ᶠacc,
     Δt::FT,
 ) where {FT}
-    to_ft = _ToFT{FT}()
+    to_ft = ToFT{FT}()
     ᶜdiff = Operators.FaceDifferenceF2C()
     ᶠdiff = Operators.CenterDifferenceC2F()
 
@@ -289,7 +289,7 @@ end
             Δt,
         )
     end
-    to_ft = _ToFT{FT}()
+    to_ft = ToFT{FT}()
     ᶜdiff = Operators.FaceDifferenceF2C()
     ᶠdiff = Operators.CenterDifferenceC2F()
 
@@ -325,7 +325,7 @@ end
     )
 
     ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
+        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
     )
     ᶜχ_vec = @. ᶜρχ_vec / to_ft(ρ)
     ᶠJF0_vec = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ_vec))
@@ -339,7 +339,7 @@ end
         @inline
         @inbounds begin
             ρχ = ρχs[i]
-            get_i = _GetComp(i)
+            get_i = GetComp(i)
             @. ρχ -= get_i(ᶜΔρχ_vec)
             _add_face_flux!(ᶠaccs[i], Base.Broadcast.broadcasted(get_i, ᶠJF_vec))
         end
@@ -420,13 +420,13 @@ end
 
 # Per-column `foreach_column` functor assembling `ᶠG` and `ᶜA` once and solving
 # up to 8 tracers in chunks.
-struct _DiffusionColumnOp{FT, BF, TF}
+struct DiffusionColumnOp{FT, BF, TF}
     Δt::FT
     bottom_const::BF
     top_const::TF
 end
 
-@inline function (op::_DiffusionColumnOp{FT})(
+@inline function (op::DiffusionColumnOp{FT})(
     ρχs,
     ρ,
     ᶜJ,
@@ -444,8 +444,8 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    face_cond = _FaceConductance{FT}()
-    diff_mat = _DiffusionMatrixF2C(Δt)
+    face_cond = FaceConductance{FT}()
+    diff_mat = DiffusionMatrixF2C(Δt)
 
     ᶠG = @. ᶠset_zero(face_cond(ᶠlg, ᶠw))
     ᶜA = @. diff_mat(ᶠG, ρ, ᶜJ)
@@ -490,7 +490,7 @@ function _launch_diffusion_batch!(
     # (of 4 for `Float64`, one of 8 for `Float32`) without recursion.
     if N <= 8
         DataLayouts.foreach_column(
-            _DiffusionColumnOp(Δt_ft, bot_consts, top_consts),
+            DiffusionColumnOp(Δt_ft, bot_consts, top_consts),
             ρχs,
             ρ,
             ᶜJ,
@@ -631,12 +631,12 @@ function implicit_vertical_diffusion!(
 ) where {N}
     N == 0 && return nothing
     cspace, fspace = _column_solve_spaces(ρχs, ρ, ᶠw, "ρ", "ᶠw")
-    Δt_ft = _ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
+    Δt_ft = ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
     FT_work = typeof(Δt_ft)
 
     bot_tuple = _per_tracer_tuple(bottom_flux, Val(N), "bottom_flux")
     top_tuple = _per_tracer_tuple(top_flux, Val(N), "top_flux")
-    split_flux = _SplitFluxArg{FT_work}()
+    split_flux = SplitFluxArg{FT_work}()
     bot_split = unrolled_map(split_flux, bot_tuple)
     top_split = unrolled_map(split_flux, top_tuple)
     bot_fields = unrolled_map(first, bot_split)
@@ -644,7 +644,7 @@ function implicit_vertical_diffusion!(
     top_fields = unrolled_map(first, top_split)
     top_consts = unrolled_map(last, top_split)
     ᶠaccs = unrolled_map(
-        _FaceFluxArg(fspace),
+        FaceFluxArg(fspace),
         _per_tracer_tuple(face_flux, Val(N), "face_flux"),
     )
 

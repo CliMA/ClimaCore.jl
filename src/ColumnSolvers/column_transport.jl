@@ -8,20 +8,20 @@
 # ----------------------------------------------------------------------------
 
 # Zero `SVector{2, FT}` seed for paired column reductions `(∑ J D, ∑ J ρ)`.
-struct _ZeroPair{FT} end
-@inline (::_ZeroPair{FT})(_) where {FT} = StaticArrays.SVector(zero(FT), zero(FT))
+struct ZeroPair{FT} end
+@inline (::ZeroPair{FT})(_) where {FT} = StaticArrays.SVector(zero(FT), zero(FT))
 
 # Cell-weighted `(J D, J ρ)` as an `SVector{2, FT}` for one-pass reduction.
-struct _WeightedPair{FT} end
-@inline (::_WeightedPair{FT})(J_k, D_k, ρ_k) where {FT} =
+struct WeightedPair{FT} end
+@inline (::WeightedPair{FT})(J_k, D_k, ρ_k) where {FT} =
     StaticArrays.SVector(
         convert(FT, J_k) * convert(FT, D_k),
         convert(FT, J_k) * convert(FT, ρ_k),
     )
 
 # Projection coefficient `α = (∑ J D) / (∑ J ρ)` (zero when `∑ J ρ ≤ 0`).
-struct _PairRatio{FT} end
-@inline function (::_PairRatio{FT})(pair) where {FT}
+struct PairRatio{FT} end
+@inline function (::PairRatio{FT})(pair) where {FT}
     z = zero(FT)
     sum_JD, sum_Jρ = pair[1], pair[2]
     is_empty = sum_Jρ <= z
@@ -29,21 +29,21 @@ struct _PairRatio{FT} end
 end
 
 # Extensive projected cell tendency `J (D - α ρ)`.
-struct _ProjectedTendency{FT} end
-@inline function (::_ProjectedTendency{FT})(J_k, D_k, ρ_k, α) where {FT}
+struct ProjectedTendency{FT} end
+@inline function (::ProjectedTendency{FT})(J_k, D_k, ρ_k, α) where {FT}
     return convert(FT, J_k) * muladd(-α, convert(FT, ρ_k), convert(FT, D_k))
 end
 
 # Column sums `(∑ J D, ∑ J ρ)` from one reduction, on the first level.
 @inline function _column_pair_sums(::Type{FT}, ᶜD, ᶜρ, ᶜJ) where {FT}
     z = zero(FT)
-    zero_pair = _ZeroPair{FT}()
+    zero_pair = ZeroPair{FT}()
     ᶜJ1 = Fields.level(ᶜJ, 1)
     s_pair = @. zero_pair(ᶜJ1)
     Operators.column_reduce!(
         +,
         s_pair,
-        Base.Broadcast.broadcasted(_WeightedPair{FT}(), ᶜJ, ᶜD, ᶜρ);
+        Base.Broadcast.broadcasted(WeightedPair{FT}(), ᶜJ, ᶜD, ᶜρ);
         init = StaticArrays.SVector(z, z),
         reverse = true,
     )
@@ -51,20 +51,20 @@ end
 end
 
 # Per-column `foreach_column` functor computing `α = (∑ J D) / (∑ J ρ)`.
-struct _ProjectFluxDivOp{FT} end
+struct ProjectFluxDivOp{FT} end
 
-@inline function (::_ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
+@inline function (::ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
     s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
-    pair_ratio = _PairRatio{FT}()
+    pair_ratio = PairRatio{FT}()
     @. α_pt = pair_ratio(s_pair)
     return nothing
 end
 
 # Per-column `foreach_column` functor integrating `J (D - α ρ)` top-down into
 # face fluxes.
-struct _IntegrateMassFluxOp{FT, IsCT3} end
+struct IntegrateMassFluxOp{FT, IsCT3} end
 
-@inline function (::_IntegrateMassFluxOp{FT, IsCT3})(
+@inline function (::IntegrateMassFluxOp{FT, IsCT3})(
     ᶠF̃,
     ᶜD,
     ᶜρ,
@@ -73,8 +73,8 @@ struct _IntegrateMassFluxOp{FT, IsCT3} end
 ) where {FT, IsCT3}
     z = zero(FT)
     s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
-    pair_ratio = _PairRatio{FT}()
-    proj_tend = _ProjectedTendency{FT}()
+    pair_ratio = PairRatio{FT}()
+    proj_tend = ProjectedTendency{FT}()
     α = @. pair_ratio(s_pair)
     ᶜterm = @. proj_tend(ᶜJ, ᶜD, ᶜρ, α)
     ᶠJF = @. zero(ᶠJ)
@@ -84,7 +84,7 @@ struct _IntegrateMassFluxOp{FT, IsCT3} end
         top = Operators.SetValue(z),
     )
     if IsCT3
-        to_ft = _ToFT{FT}()
+        to_ft = ToFT{FT}()
         @. ᶠF̃ = Geometry.Contravariant3Vector(ᶠset_zero(ᶠJF) / to_ft(ᶠJ))
     else
         @. ᶠF̃ = ᶠset_zero(ᶠJF)
@@ -120,7 +120,7 @@ function project_column_flux_divergence!(
     FT = Spaces.undertype(cspace)
     ᶜJ = Fields.local_geometry_field(cspace).J
     DataLayouts.foreach_column(
-        _ProjectFluxDivOp{FT}(),
+        ProjectFluxDivOp{FT}(),
         α,
         ᶜD,
         ᶜρ,
@@ -162,7 +162,7 @@ function integrate_column_mass_flux!(
     ᶠJ = Fields.local_geometry_field(fspace).J
     is_ct3 = eltype(ᶠF̃) <: Geometry.Contravariant3Vector
     DataLayouts.foreach_column(
-        _IntegrateMassFluxOp{FT, is_ct3}(),
+        IntegrateMassFluxOp{FT, is_ct3}(),
         ᶠF̃,
         ᶜD,
         ᶜρ,
@@ -179,23 +179,23 @@ end
 
 # Implicit donor-cell M-matrix row from face extensive fluxes `ᶠJF` (0 on
 # boundary faces), reading `ᶠJF` once in shared memory.
-struct _DonorMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
+struct DonorMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
     Δt::FT
 end
 
-Operators.return_space(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
+Operators.return_space(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
     Operators.check_faces(ᶠJF) &&
     Operators.check_centers(ᶜρ_new, ᶜJ) &&
     Fields.shared_space(ᶜJ)
-Operators.return_eltype(::_DonorMatrixF2C{FT}, ᶠJF, ᶜρ_new, ᶜJ) where {FT} =
+Operators.return_eltype(::DonorMatrixF2C{FT}, ᶠJF, ᶜρ_new, ᶜJ) where {FT} =
     MatrixFields.TridiagonalMatrixRow{FT}
-Operators.stencil_interior_width(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
+Operators.stencil_interior_width(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
     ((-Operators.half, Operators.half), (0, 0), (0, 0))
-Operators.reads_without_branching(::_DonorMatrixF2C) = true
-Operators.reads_neighbors(::_DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
+Operators.reads_without_branching(::DonorMatrixF2C) = true
+Operators.reads_neighbors(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
     (Val(true), Val(false), Val(false))
 Base.@propagate_inbounds Operators.stencil_value(
-    op::_DonorMatrixF2C,
+    op::DonorMatrixF2C,
     space,
     idx,
     ᶠJF,
@@ -203,7 +203,7 @@ Base.@propagate_inbounds Operators.stencil_value(
     ᶜJ,
 ) = Operators.stencil_interior(op, space, idx, ᶠJF, ᶜρ_new, ᶜJ)
 Base.@propagate_inbounds function Operators.stencil_interior(
-    op::_DonorMatrixF2C{FT},
+    op::DonorMatrixF2C{FT},
     space,
     idx,
     ᶠJF,
@@ -263,7 +263,7 @@ end
         return _transport_single_first_order!(ρχs[1], ᶜM, ρ_new)
     end
     ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
+        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
     )
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
@@ -271,7 +271,7 @@ end
         @inline
         @inbounds begin
             ρχ = ρχs[i]
-            get_i = _GetComp(i)
+            get_i = GetComp(i)
             @. ρχ = ρ_new * get_i(ᶜχL_vec)
         end
     end
@@ -317,7 +317,7 @@ end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜdiff = Operators.FaceDifferenceF2C()
     ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
+        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
     )
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
@@ -325,7 +325,7 @@ end
         @inline
         @inbounds begin
             ρχ = ρχs[i]
-            get_i = _GetComp(i)
+            get_i = GetComp(i)
             ᶜχL = @. get_i(ᶜχL_vec)
             ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
             @. ρχ = muladd(ρ_new, ᶜχL, -(ᶜdiff(ᶠA)) / ᶜJ)
@@ -389,7 +389,7 @@ end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
     ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
+        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
     )
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
@@ -397,7 +397,7 @@ end
         @inline
         @inbounds begin
             ρχ = ρχs[i]
-            get_i = _GetComp(i)
+            get_i = GetComp(i)
             ᶜfct_ratios = Operators.FCTCellRatios(nonnegs[i])
             ᶜχL = @. get_i(ᶜχL_vec)
             ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
@@ -534,12 +534,12 @@ end
 # Per-column `foreach_column` functor assembling the donor-cell matrix once and
 # advancing up to 8 tracers under mode `M` (`:none`, `:first_order`,
 # `:third_order`, or `:fct`).
-struct _TransportColumnOp{FT, M, NN}
+struct TransportColumnOp{FT, M, NN}
     Δt::FT
     nonneg::NN
 end
 
-@inline function (op::_TransportColumnOp{FT, :none})(
+@inline function (op::TransportColumnOp{FT, :none})(
     ρχs::Tuple{Vararg{Any, N}},
     ρ_new,
     ᶜJ,
@@ -553,8 +553,8 @@ end
         top = Operators.SetValue(z),
     )
     ᶜdiff = Operators.FaceDifferenceF2C()
-    to_ft = _ToFT{FT}()
-    to_ext = _ToExtensiveFlux{FT}()
+    to_ft = ToFT{FT}()
+    to_ext = ToExtensiveFlux{FT}()
     ᶠinterp = Operators.InterpolateC2F(;
         bottom = Operators.Extrapolate(),
         top = Operators.Extrapolate(),
@@ -574,7 +574,7 @@ end
     return nothing
 end
 
-@inline function (op::_TransportColumnOp{FT, :first_order})(
+@inline function (op::TransportColumnOp{FT, :first_order})(
     ρχs,
     ρ_new,
     ᶜJ,
@@ -587,8 +587,8 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    to_ext = _ToExtensiveFlux{FT}()
-    donor_mat = _DonorMatrixF2C(Δt)
+    to_ext = ToExtensiveFlux{FT}()
+    donor_mat = DonorMatrixF2C(Δt)
 
     ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
@@ -597,7 +597,7 @@ end
     return nothing
 end
 
-@inline function (op::_TransportColumnOp{FT, :third_order})(
+@inline function (op::TransportColumnOp{FT, :third_order})(
     ρχs,
     ρ_new,
     ᶜJ,
@@ -611,9 +611,9 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    to_ft = _ToFT{FT}()
-    to_ext = _ToExtensiveFlux{FT}()
-    donor_mat = _DonorMatrixF2C(Δt)
+    to_ft = ToFT{FT}()
+    to_ext = ToExtensiveFlux{FT}()
+    donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
@@ -635,7 +635,7 @@ end
     return nothing
 end
 
-@inline function (op::_TransportColumnOp{FT, :fct})(
+@inline function (op::TransportColumnOp{FT, :fct})(
     ρχs,
     ρ_new,
     ᶜJ,
@@ -650,9 +650,9 @@ end
         top = Operators.SetValue(z),
     )
     ᶜdiff = Operators.FaceDifferenceF2C()
-    to_ft = _ToFT{FT}()
-    to_ext = _ToExtensiveFlux{FT}()
-    donor_mat = _DonorMatrixF2C(Δt)
+    to_ft = ToFT{FT}()
+    to_ext = ToExtensiveFlux{FT}()
+    donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
@@ -695,7 +695,7 @@ function _launch_transport_batch!(
     # chunks (of 4 for `Float64`, one of 8 for `Float32`) without recursion.
     if N <= 8
         DataLayouts.foreach_column(
-            _TransportColumnOp{FT, M, typeof(nonneg_tuple)}(Δt_ft, nonneg_tuple),
+            TransportColumnOp{FT, M, typeof(nonneg_tuple)}(Δt_ft, nonneg_tuple),
             ρχs,
             ρ_new,
             ᶜJ,
@@ -802,7 +802,7 @@ function implicit_vertical_transport!(
         unrolled_map(_validate_nonneg_flag, _per_tracer_tuple(nonneg, Val(N), "nonneg"))
     N == 0 && return nothing
     cspace, fspace = _column_solve_spaces(ρχs, ρ_new, ᶠF̃, "ρ_new", "ᶠF̃")
-    Δt_ft = _ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
+    Δt_ft = ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
 
     _launch_transport_batch!(
         ρχs,
