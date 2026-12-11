@@ -24,7 +24,8 @@ struct _PairRatio{FT} end
 @inline function (::_PairRatio{FT})(pair) where {FT}
     z = zero(FT)
     sum_JD, sum_Jρ = pair[1], pair[2]
-    return ifelse(sum_Jρ <= z, z, sum_JD / sum_Jρ)
+    is_empty = sum_Jρ <= z
+    return ifelse(is_empty, z, sum_JD / ifelse(is_empty, one(FT), sum_Jρ))
 end
 
 # Extensive projected cell tendency `J (D - α ρ)`.
