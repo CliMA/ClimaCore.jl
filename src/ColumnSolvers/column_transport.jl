@@ -34,12 +34,9 @@ struct _ProjectedTendency{FT} end
     return convert(FT, J_k) * muladd(-α, convert(FT, ρ_k), convert(FT, D_k))
 end
 
-# Per-column `foreach_column` functor computing `α = (∑ J D) / (∑ J ρ)`.
-struct _ProjectFluxDivOp{FT} end
-
-@inline function (::_ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
+# Column sums `(∑ J D, ∑ J ρ)` in one reduction, on the first level of the column.
+@inline function _column_pair_sums(::Type{FT}, ᶜD, ᶜρ, ᶜJ) where {FT}
     z = zero(FT)
-    pair_zero = StaticArrays.SVector(z, z)
     zero_pair = _ZeroPair{FT}()
     ᶜJ1 = Fields.level(ᶜJ, 1)
     s_pair = @. zero_pair(ᶜJ1)
@@ -47,9 +44,17 @@ struct _ProjectFluxDivOp{FT} end
         +,
         s_pair,
         Base.Broadcast.broadcasted(_WeightedPair{FT}(), ᶜJ, ᶜD, ᶜρ);
-        init = pair_zero,
+        init = StaticArrays.SVector(z, z),
         reverse = true,
     )
+    return s_pair
+end
+
+# Per-column `foreach_column` functor computing `α = (∑ J D) / (∑ J ρ)`.
+struct _ProjectFluxDivOp{FT} end
+
+@inline function (::_ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
+    s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
     pair_ratio = _PairRatio{FT}()
     @. α_pt = pair_ratio(s_pair)
     return nothing
@@ -66,17 +71,7 @@ struct _IntegrateMassFluxOp{FT, IsCT3} end
     ᶠJ,
 ) where {FT, IsCT3}
     z = zero(FT)
-    pair_zero = StaticArrays.SVector(z, z)
-    zero_pair = _ZeroPair{FT}()
-    ᶜJ1 = Fields.level(ᶜJ, 1)
-    s_pair = @. zero_pair(ᶜJ1)
-    Operators.column_reduce!(
-        +,
-        s_pair,
-        Base.Broadcast.broadcasted(_WeightedPair{FT}(), ᶜJ, ᶜD, ᶜρ);
-        init = pair_zero,
-        reverse = true,
-    )
+    s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
     pair_ratio = _PairRatio{FT}()
     proj_tend = _ProjectedTendency{FT}()
     α = @. pair_ratio(s_pair)
