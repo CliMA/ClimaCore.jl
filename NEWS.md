@@ -16,9 +16,8 @@ main
   diffusion with prescribed boundary fluxes and an optional output of the
   realized face fluxes), `implicit_vertical_transport!`
   (implicit donor-cell vertical transport with third-order antidiffusive flux
-  and Zalesak FCT limiting), and `project_column_flux_divergence!` /
-  `integrate_column_mass_flux!` (mass-weighted column projection and top-down
-  flux integration).
+  and Zalesak FCT limiting), and `integrate_column_mass_flux!`
+  (mass-weighted column projection and top-down flux integration).
 - ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
   no longer hangs when the processes disagree on whether the file exists.
 - ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI

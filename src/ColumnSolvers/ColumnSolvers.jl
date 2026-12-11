@@ -10,8 +10,7 @@ fusion interface (`DataLayouts.foreach_column`, `Operators`, and
   - [`implicit_vertical_transport!`](@ref): implicit donor-cell vertical
     transport with optional third-order antidiffusive flux and Zalesak FCT
     limiting of one or more cell-center `Field`s.
-  - [`project_column_flux_divergence!`](@ref) and
-    [`integrate_column_mass_flux!`](@ref): mass-weighted column projection and
+  - [`integrate_column_mass_flux!`](@ref): mass-weighted column projection and
     top-down integration of a vertical flux divergence into extensive or
     `Contravariant3Vector` face mass fluxes.
 """
