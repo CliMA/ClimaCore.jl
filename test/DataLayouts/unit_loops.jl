@@ -843,6 +843,97 @@ end
     end
 end
 
+@testset "field views of field views of a RegisterArray" begin
+    T_y = Tuple{Float32, Float32}
+    T_b = @NamedTuple{x::Float32, y::T_y}
+    T = @NamedTuple{a::Float32, b::T_b, c::Float32}
+    nested_view(array, T, T_b, T_y) = DataLayouts.struct_field_view(
+        DataLayouts.struct_field_view(
+            DataLayouts.struct_field_view(array, T, Val(2), Val(4)),
+            T_b,
+            Val(2),
+            Val(4),
+        ),
+        T_y,
+        Val(2),
+        Val(4),
+    )
+
+    # 4 points, 5 components, 2 threads: this thread stores points 1 and 3, so
+    # component f is in entries 2f - 1 and 2f of the storage.
+    storage = StaticArrays.MVector{10, Float32}(1:10)
+    array = DataLayouts.RegisterArray{(4, 1, 1, 5, 1), 4, 2}(storage)
+    b = DataLayouts.struct_field_view(array, T, Val(2), Val(4))
+    y = DataLayouts.struct_field_view(b, T_b, Val(2), Val(4))
+    y2 = DataLayouts.struct_field_view(y, T_y, Val(2), Val(4))
+    @test size(b) == (4, 1, 1, 3, 1)
+    @test size(y) == (4, 1, 1, 2, 1)
+    @test size(y2) == (4, 1, 1, 1, 1)
+    @test collect(b.array) == 3:8
+    @test collect(y.array) == 5:8
+    @test collect(y2.array) == 7:8
+
+    # Every view is one block of the original storage: GPU compilation infers a
+    # reindexed view of a view slowly when the field index is not a constant.
+    for view in (b, y, y2)
+        @test parent(parent(view.array)) === storage
+        @test only(parentindices(parent(view.array))) isa StaticArrays.SUnitRange
+    end
+    y2[3, 1, 1, 1, 1] = 70
+    y[1, 1, 1, 1, 1] = 60
+    @test storage[8] == 70 && storage[5] == 60
+    @test b[3, 1, 1, 3, 1] == 70 && b[1, 1, 1, 2, 1] == 60
+
+    # Views of a frozen copy (in an SArray) read the same values.
+    frozen = StaticArrays.SArray(array)
+    @test collect(nested_view(frozen, T, T_b, T_y).array) == collect(y2.array) == [7, 70]
+
+    # The view types follow from the array's type, not from its value.
+    @test @inferred(nested_view(array, T, T_b, T_y)).array == y2.array
+
+    # Fields of different sizes: a Float64 after a Float32 follows 4 bytes of padding and
+    # takes 2 components, so b is components 3 to 6 of 8, and its Float64 is 5 and 6.
+    T_nonuniform_b = Tuple{Float32, Float64}
+    T_nonuniform = @NamedTuple{a::Float32, b::T_nonuniform_b, c::Float32}
+    nonuniform_storage = StaticArrays.MVector{16, Float32}(1:16)
+    nonuniform = DataLayouts.RegisterArray{(4, 1, 1, 8, 1), 4, 2}(nonuniform_storage)
+    nonuniform_b = DataLayouts.struct_field_view(nonuniform, T_nonuniform, Val(2), Val(4))
+    b1 = DataLayouts.struct_field_view(nonuniform_b, T_nonuniform_b, Val(1), Val(4))
+    b2 = DataLayouts.struct_field_view(nonuniform_b, T_nonuniform_b, Val(2), Val(4))
+    @test size(nonuniform_b) == (4, 1, 1, 4, 1) && collect(nonuniform_b.array) == 5:12
+    @test size(b1) == (4, 1, 1, 1, 1) && collect(b1.array) == 5:6
+    @test size(b2) == (4, 1, 1, 2, 1) && collect(b2.array) == 9:12
+    @test parent(parent(b2.array)) === nonuniform_storage
+end
+
+@testset "properties of properties of a layout in registers" begin
+    T_b = @NamedTuple{x::Float32, y::Tuple{Float32, Float32}}
+    T = @NamedTuple{a::Float32, b::T_b, c::Float32}
+    column = DataLayouts.VIJFH{T, 9, 1, 1, 1}(Array{Float32})
+    registers =
+        DataLayouts.register_similar(DataLayouts.reassign(column, FakeGroup{16}()), T)
+    @test DataLayouts.parent_type(registers) <: DataLayouts.RegisterArray
+    registers[1] = (; a = 1.0f0, b = (; x = 2.0f0, y = (3.0f0, 4.0f0)), c = 5.0f0)
+    read_y2(data) = data.b.y.:2
+    y2 = @inferred read_y2(registers)
+    @test parent(parent(parent(y2).array)) === parent(registers).array
+    @test y2[1] == 4
+    y2[1] = 40
+    @test registers[1] == (; a = 1.0f0, b = (; x = 2.0f0, y = (3.0f0, 40.0f0)), c = 5.0f0)
+
+    # Properties of different sizes are read from and written to the same registers.
+    T_nonuniform = @NamedTuple{a::Float32, b::Tuple{Float32, Float64}, c::Float32}
+    nonuniform_column = DataLayouts.VIJFH{T_nonuniform, 9, 1, 1, 1}(Array{Float32})
+    nonuniform = DataLayouts.register_similar(
+        DataLayouts.reassign(nonuniform_column, FakeGroup{16}()), T_nonuniform,
+    )
+    nonuniform[1] = (; a = 1.0f0, b = (2.0f0, 3.0), c = 4.0f0)
+    read_fields(data) = (data.b.:1[1], data.b.:2[1], data.c[1])
+    @test @inferred(read_fields(nonuniform)) === (2.0f0, 3.0, 4.0f0)
+    nonuniform.b.:2[1] = 30
+    @test nonuniform[1] == (; a = 1.0f0, b = (2.0f0, 30.0), c = 4.0f0)
+end
+
 # A loop over one slice in the function of a slice loop keeps the scope of the
 # outer slice, also when it is serial or the partition of the scope is a single
 # thread, since only the threads of that scope can read the values that they
