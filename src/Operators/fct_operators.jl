@@ -13,17 +13,6 @@ otherwise, without branches.
     ifelse((P <= zero(T)) | (P <= Q), one(float(T)), Q / P)
 
 """
-    FCTRatios{FT}
-
-Per-cell Zalesak flux-correction ratios `(plus, minus)` for upward/inward (`plus`) and
-downward/outward (`minus`) antidiffusive flux capacity.
-"""
-struct FCTRatios{FT}
-    plus::FT
-    minus::FT
-end
-
-"""
     Upwind3rdOrderFaceIncrementC2F()
 
 Finite-difference operator computing the stretched-grid third-order upwind finite-volume
@@ -153,8 +142,8 @@ end
     FCTCellRatios{NonNeg}()
 
 Finite-difference operator computing Zalesak [zalesak1979fully](@cite) cell flux-correction
-ratios `FCTRatios(R_plus, R_minus)` on cell centers from
-`(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)`. Pre-transport neighbor bounds from `ᶜχ0` are included where
+ratios `(; plus, minus)` on cell centers from `(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)`: `plus`
+limits the antidiffusive fluxes into a cell, and `minus` those out of it. Pre-transport neighbor bounds from `ᶜχ0` are included where
 both incident faces have `ᶠc_face ≤ 1`. When `NonNeg == true`, the lower bound is clamped
 to `max(χ_min, 0)`.
 """
@@ -162,17 +151,12 @@ struct FCTCellRatios{NonNeg} <: FiniteDifferenceOperator end
 FCTCellRatios(::Val{NonNeg}) where {NonNeg} = FCTCellRatios{NonNeg}()
 
 return_space(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face) = Fields.shared_space(ᶜχL)
-return_eltype(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face) = FCTRatios{
-    float(
-        promote_type(
-            eltype(ᶜχL),
-            eltype(ᶜχ0),
-            eltype(ᶜmass),
-            eltype(ᶠA),
-            eltype(ᶠc_face),
-        ),
-    ),
-}
+function return_eltype(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)
+    FT = float(
+        promote_type(eltype(ᶜχL), eltype(ᶜχ0), eltype(ᶜmass), eltype(ᶠA), eltype(ᶠc_face)),
+    )
+    return @NamedTuple{plus::FT, minus::FT}
+end
 stencil_interior_width(::FCTCellRatios, ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face) =
     ((-1, 1), (-1, 1), (0, 0), (-half, half), (-half, half))
 reads_without_branching(::FCTCellRatios) = true
@@ -236,7 +220,7 @@ Base.@propagate_inbounds function stencil_interior(
     P_plus = max(z, A_bot) - min(z, A_top)
     P_minus = max(z, A_top) - min(z, A_bot)
 
-    return FCTRatios(zalesak_ratio(P_plus, Q_plus), zalesak_ratio(P_minus, Q_minus))
+    return (; plus = zalesak_ratio(P_plus, Q_plus), minus = zalesak_ratio(P_minus, Q_minus))
 end
 
 """
@@ -244,8 +228,8 @@ end
 
 Finite-difference operator applying the Zalesak [zalesak1979fully](@cite) limited
 antidiffusive flux update `ρ_new * χL + (α_bot * A_bot - α_top * A_top) / J` on cell
-centers from `(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds `FCTRatios`. Boundary
-antidiffusive fluxes `ᶠA` are assumed zero.
+centers from `(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds the ratios of `FCTCellRatios`.
+Boundary antidiffusive fluxes `ᶠA` are assumed zero.
 """
 struct FCTAntidiffusiveUpdate <: FiniteDifferenceOperator end
 
