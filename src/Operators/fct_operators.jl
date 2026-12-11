@@ -28,25 +28,33 @@ struct FCTRatios{FT}
 end
 
 """
-    Upwind3FaceIncrementC2F()
+    Upwind3rdOrderFaceIncrementC2F()
 
 Finite-difference operator computing the stretched-grid third-order upwind finite-volume
 reconstruction increment `χ_f - χ_c` on interior faces (`0` on boundary faces) from a
 face-valued flux `ᶠJF`, a cell-center scalar `ᶜχ`, and cell thicknesses `ᶜh` (such as
 cell-center Jacobians `ᶜJ`).
-"""
-struct Upwind3FaceIncrementC2F <: FiniteDifferenceOperator end
 
-return_space(::Upwind3FaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) = Fields.shared_space(ᶠJF)
-return_eltype(::Upwind3FaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
+Generalizes the uniform-grid third-order upwind stencil of [WickerSkamarock2002](@cite)
+(eq. 4(a)) to non-uniform cell thicknesses: on a uniform grid (`h_u = h_c = h_d`),
+`χ_c + Upwind3rdOrderFaceIncrementC2F(ᶠJF, ᶜχ, ᶜh)` reduces to
+`(-2 χ_u + 10 χ_c + 4 χ_d) / 12`. At faces adjacent to domain boundaries where no
+far-upwind cell exists, it falls back to the exact two-cell linear face increment
+`h_c (χ_d - χ_c) / (h_c + h_d)`.
+"""
+struct Upwind3rdOrderFaceIncrementC2F <: FiniteDifferenceOperator end
+
+return_space(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) = Fields.shared_space(ᶠJF)
+return_eltype(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
     float(promote_type(eltype(ᶠJF), eltype(ᶜχ), eltype(ᶜh)))
-stencil_interior_width(::Upwind3FaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
+stencil_interior_width(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
     ((0, 0), (-half - 1, half + 1), (-half - 1, half + 1))
-reads_without_branching(::Upwind3FaceIncrementC2F) = true
-reads_neighbors(::Upwind3FaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) = (Val(false), Val(true), Val(true))
+reads_without_branching(::Upwind3rdOrderFaceIncrementC2F) = true
+reads_neighbors(::Upwind3rdOrderFaceIncrementC2F, ᶠJF, ᶜχ, ᶜh) =
+    (Val(false), Val(true), Val(true))
 
 Base.@propagate_inbounds @noconsts stencil_value(
-    op::Upwind3FaceIncrementC2F,
+    op::Upwind3rdOrderFaceIncrementC2F,
     space,
     idx,
     ᶠJF,
@@ -55,7 +63,7 @@ Base.@propagate_inbounds @noconsts stencil_value(
 ) = stencil_interior(op, space, idx, ᶠJF, ᶜχ, ᶜh)
 
 Base.@propagate_inbounds function stencil_interior(
-    op::Upwind3FaceIncrementC2F,
+    op::Upwind3rdOrderFaceIncrementC2F,
     space,
     idx,
     ᶠJF,
@@ -100,12 +108,58 @@ Base.@propagate_inbounds function stencil_interior(
 end
 
 """
+    FaceCourantC2F(Δt)
+
+Finite-difference operator computing the face Courant number
+`Δt * |ᶠJF| / max(min(M_lo, M_hi), floatmin(FT))` on interior faces (`0` on boundary faces)
+from an extensive face mass flux `ᶠJF` and extensive cell masses `ᶜmass = J * ρ`, reading
+`ᶜmass` once in shared memory. Used alongside [`FCTCellRatios`](@ref) to attenuate
+antidiffusive fluxes above Courant number 1 and gate pre-transport neighbor bounds.
+"""
+struct FaceCourantC2F{FT} <: FiniteDifferenceOperator
+    Δt::FT
+end
+
+return_space(::FaceCourantC2F, ᶠJF, ᶜmass) = Fields.shared_space(ᶠJF)
+return_eltype(::FaceCourantC2F{FT}, ᶠJF, ᶜmass) where {FT} = FT
+stencil_interior_width(::FaceCourantC2F, ᶠJF, ᶜmass) = ((0, 0), (-half, half))
+reads_without_branching(::FaceCourantC2F) = true
+reads_neighbors(::FaceCourantC2F, ᶠJF, ᶜmass) = (Val(false), Val(true))
+
+Base.@propagate_inbounds @noconsts stencil_value(
+    op::FaceCourantC2F,
+    space,
+    idx,
+    ᶠJF,
+    ᶜmass,
+) = stencil_interior(op, space, idx, ᶠJF, ᶜmass)
+
+Base.@propagate_inbounds function stencil_interior(
+    op::FaceCourantC2F{FT},
+    space,
+    idx,
+    ᶠJF,
+    ᶜmass,
+) where {FT}
+    is_boundary =
+        (idx == left_face_boundary_idx(space)) | (idx == right_face_boundary_idx(space))
+    c_lo = left_center_boundary_idx(space)
+    c_hi = right_center_boundary_idx(space)
+    JF_f = convert(FT, column_value(ᶠJF, space, idx))
+    M_lo = convert(FT, column_value(ᶜmass, space, clamp(idx - half, c_lo, c_hi)))
+    M_hi = convert(FT, column_value(ᶜmass, space, clamp(idx + half, c_lo, c_hi)))
+    M_min = max(min(M_lo, M_hi), floatmin(FT))
+    return ifelse(is_boundary, zero(FT), (op.Δt * abs(JF_f)) / M_min)
+end
+
+"""
     FCTCellRatios{NonNeg}()
 
-Finite-difference operator computing Zalesak cell flux-correction ratios
-[`FCTRatios`](@ref)`(R_plus, R_minus)` on cell centers from `(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)`.
-Pre-transport neighbor bounds from `ᶜχ0` are included where both incident faces have
-`ᶠc_face ≤ 1`. When `NonNeg == true`, the lower bound is clamped to `max(χ_min, 0)`.
+Finite-difference operator computing Zalesak [zalesak1979fully](@cite) cell flux-correction
+ratios [`FCTRatios`](@ref)`(R_plus, R_minus)` on cell centers from
+`(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)`. Pre-transport neighbor bounds from `ᶜχ0` are included where
+both incident faces have `ᶠc_face ≤ 1`. When `NonNeg == true`, the lower bound is clamped
+to `max(χ_min, 0)`.
 """
 struct FCTCellRatios{NonNeg} <: FiniteDifferenceOperator end
 FCTCellRatios(::Val{NonNeg}) where {NonNeg} = FCTCellRatios{NonNeg}()
@@ -191,10 +245,10 @@ end
 """
     FCTAntidiffusiveUpdate()
 
-Finite-difference operator applying the Zalesak-limited antidiffusive flux update
-`ρ_new * χL + (α_bot * A_bot - α_top * A_top) / J` on cell centers from
-`(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds [`FCTRatios`](@ref). Boundary antidiffusive
-fluxes `ᶠA` are assumed zero.
+Finite-difference operator applying the Zalesak [zalesak1979fully](@cite) limited
+antidiffusive flux update `ρ_new * χL + (α_bot * A_bot - α_top * A_top) / J` on cell
+centers from `(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds [`FCTRatios`](@ref). Boundary
+antidiffusive fluxes `ᶠA` are assumed zero.
 """
 struct FCTAntidiffusiveUpdate <: FiniteDifferenceOperator end
 

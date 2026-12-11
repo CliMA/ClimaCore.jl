@@ -132,6 +132,13 @@ column_reduce!
 column_accumulate!
 ```
 
+## Metric-free differences
+
+```@docs
+FaceDifferenceF2C
+CenterDifferenceC2F
+```
+
 ## Stretched-grid upwind and Zalesak FCT operators
 
 Finite-difference operators for stretched-grid third-order upwind reconstruction
@@ -140,7 +147,8 @@ and conservative Zalesak flux-corrected transport in fused `foreach_column` loop
 ```@docs
 zalesak_ratio
 FCTRatios
-Upwind3FaceIncrementC2F
+Upwind3rdOrderFaceIncrementC2F
+FaceCourantC2F
 FCTCellRatios
 FCTAntidiffusiveUpdate
 ```

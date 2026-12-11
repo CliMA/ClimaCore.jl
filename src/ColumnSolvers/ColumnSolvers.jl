@@ -101,69 +101,6 @@ function _column_solve_spaces(ρχs, ρ, ᶠx, ρ_name, ᶠx_name)
     return cspace, fspace
 end
 
-"""
-    FaceDifferenceF2C()
-
-Finite-difference operator returning, at each cell center, the difference
-`ᶠx[k + 1/2] - ᶠx[k - 1/2]` of the scalar or `SVector`-valued face `Fields.Field`
-`ᶠx` across the cell, without metric factors or boundary conditions. Applied to
-an extensive face flux `JF`, it gives the flux divergence times the cell
-Jacobian. It reads `ᶠx` once per level in fused `DataLayouts.foreach_column`
-kernels.
-"""
-struct FaceDifferenceF2C <: Operators.FiniteDifferenceOperator end
-
-Operators.return_space(::FaceDifferenceF2C, ᶠx) = Operators.f2c_space(ᶠx)
-Operators.return_eltype(::FaceDifferenceF2C, ᶠx) = eltype(ᶠx)
-Operators.stencil_interior_width(::FaceDifferenceF2C, ᶠx) =
-    ((-Operators.half, Operators.half),)
-Operators.reads_without_branching(::FaceDifferenceF2C) = true
-Base.@propagate_inbounds Operators.stencil_value(
-    op::FaceDifferenceF2C,
-    space,
-    idx,
-    ᶠx,
-) = Operators.stencil_interior(op, space, idx, ᶠx)
-Base.@propagate_inbounds Operators.stencil_interior(
-    ::FaceDifferenceF2C,
-    space,
-    idx,
-    ᶠx,
-) =
-    Operators.column_value(ᶠx, space, idx + Operators.half) -
-    Operators.column_value(ᶠx, space, idx - Operators.half)
-
-# Center-to-face difference `ᶜx[f + 1/2] - ᶜx[f - 1/2]` on interior faces, `0`
-# on boundary faces, reading `ᶜx` once. Works for scalar and `SVector` Fields.
-struct _CenterDifferenceC2F <: Operators.FiniteDifferenceOperator end
-
-Operators.return_space(::_CenterDifferenceC2F, ᶜx) = Operators.c2f_space(ᶜx)
-Operators.return_eltype(::_CenterDifferenceC2F, ᶜx) = eltype(ᶜx)
-Operators.stencil_interior_width(::_CenterDifferenceC2F, ᶜx) =
-    ((-Operators.half, Operators.half),)
-Operators.reads_without_branching(::_CenterDifferenceC2F) = true
-Base.@propagate_inbounds Operators.stencil_value(
-    op::_CenterDifferenceC2F,
-    space,
-    idx,
-    ᶜx,
-) = Operators.stencil_interior(op, space, idx, ᶜx)
-Base.@propagate_inbounds function Operators.stencil_interior(
-    ::_CenterDifferenceC2F,
-    space,
-    idx,
-    ᶜx,
-)
-    is_boundary =
-        (idx == Operators.left_face_boundary_idx(space)) |
-        (idx == Operators.right_face_boundary_idx(space))
-    c_lo = Operators.left_center_boundary_idx(space)
-    c_hi = Operators.right_center_boundary_idx(space)
-    x_lo = Operators.column_value(ᶜx, space, clamp(idx - Operators.half, c_lo, c_hi))
-    x_hi = Operators.column_value(ᶜx, space, clamp(idx + Operators.half, c_lo, c_hi))
-    return ifelse(is_boundary, zero(x_lo), x_hi - x_lo)
-end
-
 # ----------------------------------------------------------------------------
 # Implicit vertical diffusion
 # ----------------------------------------------------------------------------
@@ -271,8 +208,8 @@ end
     Δt::FT,
 ) where {FT}
     to_ft = _ToFT{FT}()
-    ᶜdiff = FaceDifferenceF2C()
-    ᶠdiff = _CenterDifferenceC2F()
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶠdiff = Operators.CenterDifferenceC2F()
 
     lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
     lg_top = @inbounds Fields.field_values(ᶠlg_top)[]
@@ -329,8 +266,8 @@ end
         )
     end
     to_ft = _ToFT{FT}()
-    ᶜdiff = FaceDifferenceF2C()
-    ᶠdiff = _CenterDifferenceC2F()
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶠdiff = Operators.CenterDifferenceC2F()
 
     lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
     lg_top = @inbounds Fields.field_values(ᶠlg_top)[]

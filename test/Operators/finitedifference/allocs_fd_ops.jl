@@ -51,7 +51,7 @@ function fct_fused_step!(
         ᶠc_face;
         mask = Spaces.get_mask(axes(ᶜχL)),
     ) do ᶜρχ_out, ᶜχL, ᶜχ0, ᶜρ_new, ᶜJ, ᶠJF, ᶠdt_JF_wC, ᶠc_face
-        ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
+        ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
         ᶜfct_ratios = Operators.FCTCellRatios{NN}()
         ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
         ᶜmass = @. ᶜJ * ᶜρ_new

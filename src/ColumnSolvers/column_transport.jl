@@ -222,50 +222,6 @@ Base.@propagate_inbounds function Operators.stencil_interior(
     return MatrixFields.TridiagonalMatrixRow(sub, diag, sup)
 end
 
-# Face Courant number `Δt * |JF_f| / max(min(M_lo, M_hi), floatmin(FT))` on
-# interior faces (`0` on boundary faces), reading `ᶜmass` once in shared memory.
-struct _FaceCourantC2F{FT} <: Operators.FiniteDifferenceOperator
-    Δt::FT
-end
-
-Operators.return_space(::_FaceCourantC2F, ᶠJF, ᶜmass) = Fields.shared_space(ᶠJF)
-Operators.return_eltype(::_FaceCourantC2F{FT}, ᶠJF, ᶜmass) where {FT} = FT
-Operators.stencil_interior_width(::_FaceCourantC2F, ᶠJF, ᶜmass) =
-    ((0, 0), (-Operators.half, Operators.half))
-Operators.reads_without_branching(::_FaceCourantC2F) = true
-Operators.reads_neighbors(::_FaceCourantC2F, ᶠJF, ᶜmass) = (Val(false), Val(true))
-Base.@propagate_inbounds Operators.stencil_value(
-    op::_FaceCourantC2F,
-    space,
-    idx,
-    ᶠJF,
-    ᶜmass,
-) = Operators.stencil_interior(op, space, idx, ᶠJF, ᶜmass)
-Base.@propagate_inbounds function Operators.stencil_interior(
-    op::_FaceCourantC2F{FT},
-    space,
-    idx,
-    ᶠJF,
-    ᶜmass,
-) where {FT}
-    is_boundary =
-        (idx == Operators.left_face_boundary_idx(space)) |
-        (idx == Operators.right_face_boundary_idx(space))
-    c_lo = Operators.left_center_boundary_idx(space)
-    c_hi = Operators.right_center_boundary_idx(space)
-    JF_f = convert(FT, Operators.column_value(ᶠJF, space, idx))
-    M_lo = convert(
-        FT,
-        Operators.column_value(ᶜmass, space, clamp(idx - Operators.half, c_lo, c_hi)),
-    )
-    M_hi = convert(
-        FT,
-        Operators.column_value(ᶜmass, space, clamp(idx + Operators.half, c_lo, c_hi)),
-    )
-    M_min = max(min(M_lo, M_hi), floatmin(FT))
-    return ifelse(is_boundary, zero(FT), (op.Δt * abs(JF_f)) / M_min)
-end
-
 @inline _check_transport_mode(::Val{:none}) = nothing
 @inline _check_transport_mode(::Val{:first_order}) = nothing
 @inline _check_transport_mode(::Val{:third_order}) = nothing
@@ -330,8 +286,8 @@ end
     ᶠJF,
     ᶠdt_JF_wC,
 )
-    ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
-    ᶜdiff = FaceDifferenceF2C()
+    ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
+    ᶜdiff = Operators.FaceDifferenceF2C()
     ᶜχL = @. zero(ρχ)
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
@@ -358,8 +314,8 @@ end
             ᶠdt_JF_wC,
         )
     end
-    ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
-    ᶜdiff = FaceDifferenceF2C()
+    ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
+    ᶜdiff = Operators.FaceDifferenceF2C()
     ᶜρχ_vec = Base.Broadcast.materialize(
         Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
     )
@@ -390,13 +346,14 @@ end
     ᶠdt_JF_wC,
     ᶠc_face,
 )
-    ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
+    ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
     ᶜfct_ratios = Operators.FCTCellRatios(nonneg)
     ᶜχL = @. zero(ρχ)
     MatrixFields.single_field_solve!(ᶜχL, ᶜM, ρχ)
     ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
-    ᶜχ0 = @. ρχ / ᶜρ0
+    fmin = floatmin(eltype(ᶜρ0))
+    ᶜχ0 = @. ifelse(ᶜρ0 > fmin, ρχ / max(ᶜρ0, fmin), ᶜχL)
     ᶜR = @. ᶜfct_ratios(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)
     @. ρχ = ᶜfct_update(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)
     return nothing
@@ -429,7 +386,7 @@ end
             ᶠc_face,
         )
     end
-    ᶠupw3 = Operators.Upwind3FaceIncrementC2F()
+    ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
     ᶜρχ_vec = Base.Broadcast.materialize(
         Base.Broadcast.broadcasted(_PackSVector{FT}(), ρχs...),
@@ -444,7 +401,8 @@ end
             ᶜfct_ratios = Operators.FCTCellRatios(nonnegs[i])
             ᶜχL = @. get_i(ᶜχL_vec)
             ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
-            ᶜχ0 = @. ρχ / ᶜρ0
+            fmin = floatmin(FT)
+            ᶜχ0 = @. ifelse(ᶜρ0 > fmin, ρχ / max(ᶜρ0, fmin), ᶜχL)
             ᶜR = @. ᶜfct_ratios(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)
             @. ρχ = ᶜfct_update(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)
         end
@@ -593,7 +551,7 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    ᶜdiff = FaceDifferenceF2C()
+    ᶜdiff = Operators.FaceDifferenceF2C()
     to_ft = _ToFT{FT}()
     to_ext = _ToExtensiveFlux{FT}()
     ᶠinterp = Operators.InterpolateC2F(;
@@ -607,7 +565,7 @@ end
         @inline
         @inbounds begin
             ρχ = ρχs[i]
-            ᶜχ0 = @. ρχ / ᶜρ0
+            ᶜχ0 = @. ρχ / max(ᶜρ0, floatmin(FT))
             ᶠF = @. Δt * ᶠJF * ᶠinterp(ᶜχ0)
             @. ρχ -= ᶜdiff(ᶠF) / to_ft(ᶜJ)
         end
@@ -655,7 +613,7 @@ end
     to_ft = _ToFT{FT}()
     to_ext = _ToExtensiveFlux{FT}()
     donor_mat = _DonorMatrixF2C(Δt)
-    face_cfl = _FaceCourantC2F(Δt)
+    face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
@@ -690,11 +648,11 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    ᶜdiff = FaceDifferenceF2C()
+    ᶜdiff = Operators.FaceDifferenceF2C()
     to_ft = _ToFT{FT}()
     to_ext = _ToExtensiveFlux{FT}()
     donor_mat = _DonorMatrixF2C(Δt)
-    face_cfl = _FaceCourantC2F(Δt)
+    face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(to_ext(ᶠF̃, ᶠlg))
     ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
@@ -801,7 +759,7 @@ third-order antidiffusive flux and Zalesak FCT limiting. Returns `nothing`.
 
   - `order`: upwinding mode, one of `Val(:none)` (central), `Val(:first_order)` (implicit
     donor-cell), `Val(:third_order)` (unlimited third-order), or `Val(:fct)` (Zalesak FCT
-    using `Operators.Upwind3FaceIncrementC2F`, `Operators.FCTCellRatios`, and
+    using `Operators.Upwind3rdOrderFaceIncrementC2F`, `Operators.FCTCellRatios`, and
     `Operators.FCTAntidiffusiveUpdate`).
   - `nonneg`: lower-bound clamping flag for `Val(:fct)`. Either `Val(::Bool)` applied to
     all tracers, or a matching-length `Tuple` of `Val(::Bool)` for per-tracer control.

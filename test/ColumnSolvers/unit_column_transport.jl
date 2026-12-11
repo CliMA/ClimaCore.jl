@@ -399,5 +399,48 @@ end
             10.0;
             nonneg = (Val(true),),
         )
+
+        # Converging vertical fluxes with c_bot = c_top = 0.5 yield ρ0 == 0 at
+        # the convergence cell; FCT must stay finite, non-negative, and conservative.
+        for FTc in (Float32, Float64)
+            cspace_c, fspace_c = TU.ColumnFiniteDifferenceSpaces(FTc; zelem = 5, context)
+            ᶜρ_c = fill(FTc(1.0), cspace_c)
+            ᶜJ_c = Fields.local_geometry_field(cspace_c).J
+            dz_c = Array(parent(ᶜJ_c))[3]
+            ᶠF_c = Fields.zeros(FTc, fspace_c)
+            f_arr = Array(parent(ᶠF_c))
+            f_arr[3] = FTc(0.5) * dz_c
+            f_arr[4] = -FTc(0.5) * dz_c
+            copyto!(parent(ᶠF_c), f_arr)
+            ᶜq1 = fill(FTc(0.2), cspace_c)
+            ᶜq2 = fill(FTc(0.4), cspace_c)
+            m1_0 = sum(ᶜq1)
+            m2_0 = sum(ᶜq2)
+            ColumnSolvers.implicit_vertical_transport!(
+                ᶜq1,
+                ᶜρ_c,
+                ᶠF_c,
+                FTc(1.0);
+                order = Val(:fct),
+                nonneg = Val(true),
+            )
+            @test all(isfinite, Array(parent(ᶜq1)))
+            @test minimum(Array(parent(ᶜq1))) >= zero(FTc)
+            @test isapprox(sum(ᶜq1), m1_0; rtol = 100 * eps(FTc))
+
+            ᶜq1b = fill(FTc(0.2), cspace_c)
+            ColumnSolvers.implicit_vertical_transport!(
+                (ᶜq1b, ᶜq2),
+                ᶜρ_c,
+                ᶠF_c,
+                FTc(1.0);
+                order = Val(:fct),
+                nonneg = Val(true),
+            )
+            @test all(isfinite, Array(parent(ᶜq1b)))
+            @test all(isfinite, Array(parent(ᶜq2)))
+            @test minimum(Array(parent(ᶜq1b))) >= zero(FTc)
+            @test isapprox(sum(ᶜq2), m2_0; rtol = 100 * eps(FTc))
+        end
     end
 end

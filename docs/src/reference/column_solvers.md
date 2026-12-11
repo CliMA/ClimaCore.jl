@@ -12,7 +12,6 @@ ColumnSolvers
 
 ```@docs
 extensive_face_flux
-FaceDifferenceF2C
 implicit_vertical_diffusion!
 ```
 

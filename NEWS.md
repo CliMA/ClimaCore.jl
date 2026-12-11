@@ -4,11 +4,13 @@ ClimaCore.jl Release Notes
 main
 -------
 
-- ![][badge-✨feature/enhancement] `Operators` adds finite-difference operators
-  for stretched-grid third-order upwind reconstruction
-  (`Upwind3FaceIncrementC2F`) and conservative Zalesak flux-corrected transport
-  (`zalesak_ratio`, `FCTRatios`, `FCTCellRatios`, `FCTAntidiffusiveUpdate`) in
-  fused `foreach_column` loops.
+- ![][badge-✨feature/enhancement] `Operators` adds metric-free difference
+  operators (`FaceDifferenceF2C`, `CenterDifferenceC2F`) and finite-difference
+  operators for stretched-grid third-order upwind reconstruction
+  (`Upwind3rdOrderFaceIncrementC2F`), face Courant numbers (`FaceCourantC2F`),
+  and conservative Zalesak flux-corrected transport (`zalesak_ratio`,
+  `FCTRatios`, `FCTCellRatios`, `FCTAntidiffusiveUpdate`) in fused
+  `foreach_column` loops.
 - ![][badge-✨feature/enhancement] The new `ColumnSolvers` module provides
   fusion-based column solvers built on `DataLayouts.foreach_column`,
   `Operators`, and batched `MatrixFields.single_field_solve!`:
@@ -18,8 +20,7 @@ main
   (implicit donor-cell vertical transport with third-order antidiffusive flux
   and Zalesak FCT limiting), and `project_column_flux_divergence!` /
   `integrate_column_mass_flux!` (mass-weighted column projection and top-down
-  flux integration), with the single-read face-to-center difference operator
-  `FaceDifferenceF2C`.
+  flux integration).
 - ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
   no longer hangs when the processes disagree on whether the file exists.
 - ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI

@@ -2896,6 +2896,52 @@ dirichlet_helper_function(::DirichletOperator{UpwindBiasedProductC2F}) =
 Base.Broadcast.broadcasted(op::DirichletOperator{Op}, args...) where {Op} =
     dirichlet_broadcasted(dirichlet_helper_function(op), Op, args...; op.bcs...)
 
+"""
+    FaceDifferenceF2C()
+
+Finite-difference operator returning, at each cell center, the difference
+`ᶠx[k + 1/2] - ᶠx[k - 1/2]` of the scalar or `SVector`-valued face `Fields.Field` `ᶠx`
+across the cell, without metric factors or boundary conditions. Applied to an extensive
+face flux `JF`, it gives the flux divergence times the cell Jacobian. It reads `ᶠx` once
+per level in fused `DataLayouts.foreach_column` kernels.
+"""
+struct FaceDifferenceF2C <: FiniteDifferenceOperator end
+
+return_space(::FaceDifferenceF2C, ᶠx) = f2c_space(ᶠx)
+return_eltype(::FaceDifferenceF2C, ᶠx) = eltype(ᶠx)
+stencil_interior_width(::FaceDifferenceF2C, ᶠx) = ((-half, half),)
+reads_without_branching(::FaceDifferenceF2C) = true
+Base.@propagate_inbounds @noconsts stencil_value(op::FaceDifferenceF2C, space, idx, ᶠx) =
+    stencil_interior(op, space, idx, ᶠx)
+Base.@propagate_inbounds stencil_interior(::FaceDifferenceF2C, space, idx, ᶠx) =
+    column_value(ᶠx, space, idx + half) - column_value(ᶠx, space, idx - half)
+
+"""
+    CenterDifferenceC2F()
+
+Finite-difference operator returning, at each interior face, the difference
+`ᶜx[f + 1/2] - ᶜx[f - 1/2]` of the scalar or `SVector`-valued center `Fields.Field` `ᶜx`
+across the face (`0` on boundary faces), without metric factors. It reads `ᶜx` once per
+level in fused `DataLayouts.foreach_column` kernels.
+"""
+struct CenterDifferenceC2F <: FiniteDifferenceOperator end
+
+return_space(::CenterDifferenceC2F, ᶜx) = c2f_space(ᶜx)
+return_eltype(::CenterDifferenceC2F, ᶜx) = eltype(ᶜx)
+stencil_interior_width(::CenterDifferenceC2F, ᶜx) = ((-half, half),)
+reads_without_branching(::CenterDifferenceC2F) = true
+Base.@propagate_inbounds @noconsts stencil_value(op::CenterDifferenceC2F, space, idx, ᶜx) =
+    stencil_interior(op, space, idx, ᶜx)
+Base.@propagate_inbounds function stencil_interior(::CenterDifferenceC2F, space, idx, ᶜx)
+    is_boundary =
+        (idx == left_face_boundary_idx(space)) | (idx == right_face_boundary_idx(space))
+    c_lo = left_center_boundary_idx(space)
+    c_hi = right_center_boundary_idx(space)
+    x_lo = column_value(ᶜx, space, clamp(idx - half, c_lo, c_hi))
+    x_hi = column_value(ᶜx, space, clamp(idx + half, c_lo, c_hi))
+    return ifelse(is_boundary, zero(x_lo), x_hi - x_lo)
+end
+
 # These recurse per operator, alternating center and face spaces, which limits would widen.
 @drop_recursion_limits column_value, stencil_value, stencil_interior, stencil_left_boundary,
 stencil_right_boundary, stencil_arg, stencil_args, stencil_arg_after, neighbor_arg,
