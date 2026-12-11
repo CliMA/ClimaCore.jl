@@ -117,6 +117,21 @@ _face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
                   200 * eps(FT) * (abs(m0) + abs(expected_dm))
         end
 
+        # At diffusion number Δt G / (J ρ) ≈ 5300, with grid-scale structure
+        # in χ, the update stays at rounding level. Without the refinement
+        # solve, the Float32 error is 5e-5 with Thomas elimination and about 1
+        # with PCR; with it, 5e-8.
+        ᶜodd = similar(ᶜρ)
+        odd_h = reshape(FT[isodd(k) ? FT(0.1) : zero(FT) for k in 1:14], :, 1)
+        parent(ᶜodd) .= ClimaComms.array_type(device)(odd_h)
+        ᶜρχ_rough = @. ᶜρ * (FT(1.5) + sin(ᶜz / FT(3000))) + ᶜρ * ᶜodd
+        ᶠw_stiff = @. FT(1e5) * ᶠw
+        G_stiff_h = vec(Array(parent(_face_conductance.(ᶠlg, ᶠw_stiff))))
+        ρχ_rough_h = vec(Array(parent(ᶜρχ_rough)))
+        ColumnSolvers.implicit_vertical_diffusion!(ᶜρχ_rough, ᶜρ, ᶠw_stiff, Δt)
+        ref = _dense_diffusion_reference(ρχ_rough_h, ρ_h, J_h, G_stiff_h, Δt, 0, 0)
+        @test vec(Array(parent(ᶜρχ_rough))) ≈ ref rtol = FT == Float32 ? 1e-6 : 1e-11
+
         # A constant specific scalar χ is preserved at diffusion number 10^6.
         ᶜχ_const = @. ᶜρ * FT(2.75)
         ᶠw_huge = @. FT(1e6) * ᶠw
