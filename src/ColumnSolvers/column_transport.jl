@@ -743,8 +743,8 @@ third-order antidiffusive flux and Zalesak FCT limiting. Returns `nothing`.
 # Arguments
 
   - `ρχs`: a cell-center `Fields.Field` or `Tuple` of cell-center `Fields.Field`s on
-    `axes(ρ_new)`, holding pre-transport extensive values `(ρχ)⁰ = ρ⁰ χ⁰` where
-    `ρ⁰ = ρ_new + Δt ∂₃(F̃)`.
+    `axes(ρ_new)`, holding pre-transport densities `(ρχ)⁰ = ρ⁰ χ⁰` where
+    `ρ⁰ = ρ_new + (Δt / J) δ(JF)`, with `δ` the difference of face values across a cell.
   - `ρ_new`: post-transport cell-center density `Fields.Field` on a finite-difference or
     extruded space (`ρ_new > 0`).
   - `ᶠF̃`: cell-face `Fields.Field` on `Spaces.face_space(axes(ρ_new))` giving the
@@ -757,10 +757,10 @@ third-order antidiffusive flux and Zalesak FCT limiting. Returns `nothing`.
 
 # Keyword Arguments
 
-  - `order`: upwinding mode, one of `Val(:none)` (central), `Val(:first_order)` (implicit
-    donor-cell), `Val(:third_order)` (unlimited third-order), or `Val(:fct)` (Zalesak FCT
-    using `Operators.Upwind3rdOrderFaceIncrementC2F`, `Operators.FCTCellRatios`, and
-    `Operators.FCTAntidiffusiveUpdate`).
+  - `order`: upwinding mode, one of `Val(:none)` (explicit central), `Val(:first_order)`
+    (implicit donor-cell), `Val(:third_order)` (unlimited third-order), or `Val(:fct)`
+    (Zalesak FCT limiting of the third-order increment of
+    `Operators.Upwind3rdOrderFaceIncrementC2F`).
   - `nonneg`: lower-bound clamping flag for `Val(:fct)`. Either `Val(::Bool)` applied to
     all tracers, or a matching-length `Tuple` of `Val(::Bool)` for per-tracer control.
 
