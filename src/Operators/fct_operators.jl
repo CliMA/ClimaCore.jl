@@ -8,13 +8,9 @@ Return the Zalesak flux-correction ratio `min(1, Q / P)` of a cell with the flux
 demand `P` and the capacity `Q ≥ 0`: `1` where `P ≤ 0` or `Q ≥ P`, and `Q / P`
 otherwise, without branches.
 """
-@inline function zalesak_ratio(P, Q)
-    FT = float(promote_type(typeof(P), typeof(Q)))
-    P_ft = convert(FT, P)
-    Q_ft = convert(FT, Q)
-    P_safe = ifelse(P_ft <= zero(FT), one(FT), P_ft)
-    return ifelse(P_ft <= zero(FT), one(FT), ifelse(Q_ft >= P_ft, one(FT), Q_ft / P_safe))
-end
+@inline zalesak_ratio(P, Q) = zalesak_ratio(promote(P, Q)...)
+@inline zalesak_ratio(P::T, Q::T) where {T} =
+    ifelse((P <= zero(T)) | (P <= Q), one(float(T)), Q / P)
 
 """
     FCTRatios{FT}
