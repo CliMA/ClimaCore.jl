@@ -97,9 +97,10 @@ end
     FaceCourantC2F(Δt)
 
 Finite-difference operator computing the face Courant number
-`Δt * |ᶠJF| / max(min(M_lo, M_hi), floatmin(FT))` on interior faces (`0` on boundary faces)
-from an extensive face mass flux `ᶠJF` and extensive cell masses `ᶜmass = J * ρ`, reading
-`ᶜmass` once in shared memory. Used alongside `FCTCellRatios` to attenuate
+`Δt * |ᶠJF| / min(M_lo, M_hi)` on interior faces (`0` on boundary faces) from an extensive
+face mass flux `ᶠJF` and extensive cell masses `ᶜmass = J * ρ`, reading `ᶜmass` once in
+shared memory. The result is clipped at `floatmax(FT)`, so it is finite for a vanishing
+cell mass. Used alongside `FCTCellRatios` to attenuate
 antidiffusive fluxes above Courant number 1 and gate pre-transport neighbor bounds.
 """
 struct FaceCourantC2F{FT} <: FiniteDifferenceOperator
@@ -135,7 +136,8 @@ Base.@propagate_inbounds function stencil_interior(
     M_lo = convert(FT, column_value(ᶜmass, space, clamp(idx - half, c_lo, c_hi)))
     M_hi = convert(FT, column_value(ᶜmass, space, clamp(idx + half, c_lo, c_hi)))
     M_min = max(min(M_lo, M_hi), floatmin(FT))
-    return ifelse(is_boundary, zero(FT), (op.Δt * abs(JF_f)) / M_min)
+    courant = min((op.Δt * abs(JF_f)) / M_min, floatmax(FT))
+    return ifelse(is_boundary, zero(FT), courant)
 end
 
 """
