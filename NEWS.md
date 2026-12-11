@@ -26,6 +26,12 @@ main
   holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
   faces. Fewer warps of each block are then idle, and more blocks fit on each
   multiprocessor.
+- ![][badge-🚀performance] Before a GPU slice loop is launched, the host only
+  infers the slices of its function when `DataLayouts.required_shared_memory` or
+  `DataLayouts.slice_parameter` of that function can be something other than
+  `nothing`, as when the function has its own method. Pointwise broadcasts and
+  other loops without such methods compile less host code before their first
+  launch.
 
 v1.1.0
 -------
