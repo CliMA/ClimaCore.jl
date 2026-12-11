@@ -308,7 +308,7 @@ Base.@propagate_inbounds Base.getindex(bc::PointwiseBroadcasted, index::PointInd
     getindex(field_values(bc), index)
 
 # Extend the DataLayout methods of IndexStyle and eachindex to Field broadcasts.
-const LazyFieldOrData = Union{MaybeLazyField, DataLayouts.IndexableData}
+const LazyFieldOrData = Union{MaybeLazyField, DataLayouts.MaybeLazyDataLayout}
 Base.IndexStyle(bc::LazyField) = IndexStyle(field_values(bc))
 DataLayouts.first_indexable(arg::MaybeLazyField) = field_values(arg)
 Base.eachindex(arg::LazyFieldOrData, args::LazyFieldOrData...) =

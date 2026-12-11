@@ -1,4 +1,3 @@
-const IndexableData = MaybeLazyDataLayout
 const PointIndex = Union{Integer, CartesianIndex}
 
 # Check for a SubArray built by struct_field_view whose parent is IndexLinear
@@ -79,7 +78,7 @@ end
 
 # Allow linear indexing if all DataLayouts in an expression have the same shape.
 # Add DataLayout-only methods to avoid ambiguities with AbstractArray methods.
-for T in (:IndexableData, :DataLayout)
+for T in (:MaybeLazyDataLayout, :DataLayout)
     @eval @inline Base.IndexStyle(arg1::$T, arg2::$T, args::$T...) =
         index_style((arg1, arg2, args...))
     @eval @inline Base.eachindex(arg::$T, args::$T...) = unrolled_eachindex((arg, args...))
@@ -111,7 +110,7 @@ iterator of Cartesian indices.
 # 0-dimensional data needs conversion (its single point read by every index).
 # CartesianIndex arguments keep Base's newindex, which projects them onto
 # singleton dimensions.
-@inline Broadcast.newindex(arg::IndexableData, index::Integer) =
+@inline Broadcast.newindex(arg::MaybeLazyDataLayout, index::Integer) =
     iszero(ndims(arg)) ? CartesianIndex() : index
 
 # Override checkbounds for LazyDataLayouts to prevent unnecessary BoundsErrors.
@@ -310,7 +309,7 @@ end
     setindex!(data, value, CartesianIndex(indices...))
 @propagate_inbounds Base.getindex(data::DataLayout, indices::PointIndex...) =
     getindex(data, CartesianIndex(indices...))
-@propagate_inbounds Base.view(arg::IndexableData, indices::PointIndex...) =
+@propagate_inbounds Base.view(arg::MaybeLazyDataLayout, indices::PointIndex...) =
     view(arg, CartesianIndex(indices...))
 
 # Reduce latency by only constructing slice views when necessary. A slice with
@@ -319,7 +318,7 @@ end
 # on single-point views above); a single-point broadcast slice would otherwise
 # keep multidimensional style and axes, incompatible with zero-dimensional
 # slices of materialized data.
-@propagate_inbounds @noconsts function level(arg::IndexableData, v)
+@propagate_inbounds @noconsts function level(arg::MaybeLazyDataLayout, v)
     (; Nv, Ni, Nj, Nh) = vijh_params(arg)
     if Ni == Nj == Nh == 1
         stored_in_scope_registers(arg) || return view(arg, CartesianIndex(v, 1, 1, 1))
@@ -343,14 +342,14 @@ end
     return @inbounds buffer[1]
 end
 
-@propagate_inbounds function slab(arg::IndexableData, v, h)
+@propagate_inbounds function slab(arg::MaybeLazyDataLayout, v, h)
     (; Nv, Ni, Nj, Nh) = vijh_params(arg)
     Ni == Nj == 1 && return view(arg, CartesianIndex(v, 1, 1, h))
     Nv == Nh == 1 || return slab_view(arg, v, h)
     @boundscheck v == h == 1 || throw(ArgumentError("DataLayout has only one slab"))
     return arg
 end
-@propagate_inbounds function column(arg::IndexableData, i, j, h)
+@propagate_inbounds function column(arg::MaybeLazyDataLayout, i, j, h)
     (; Nv, Ni, Nj, Nh) = vijh_params(arg)
     Nv == 1 && return view(arg, CartesianIndex(1, i, j, h))
     Ni == Nj == Nh == 1 || return column_view(arg, i, j, h)
@@ -360,5 +359,5 @@ end
 
 # Convenience methods for data with a single vertical level or a single
 # horizontal dimension, matching the corresponding methods for spaces.
-@propagate_inbounds slab(arg::IndexableData, h) = slab(arg, 1, h)
-@propagate_inbounds column(arg::IndexableData, i, h) = column(arg, i, 1, h)
+@propagate_inbounds slab(arg::MaybeLazyDataLayout, h) = slab(arg, 1, h)
+@propagate_inbounds column(arg::MaybeLazyDataLayout, i, h) = column(arg, i, 1, h)
