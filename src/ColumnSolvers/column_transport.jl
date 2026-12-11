@@ -262,9 +262,7 @@ end
     if K == 1
         return _transport_single_first_order!(ρχs[1], ᶜM, ρ_new)
     end
-    ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
-    )
+    ᶜρχ_vec = PackSVector{FT}().(ρχs...)
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i
@@ -316,9 +314,7 @@ end
     end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜdiff = Operators.FaceDifferenceF2C()
-    ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
-    )
+    ᶜρχ_vec = PackSVector{FT}().(ρχs...)
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i
@@ -388,9 +384,7 @@ end
     end
     ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
     ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
-    ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
-    )
+    ᶜρχ_vec = PackSVector{FT}().(ρχs...)
     ᶜχL_vec = @. zero(ᶜρχ_vec)
     MatrixFields.single_field_solve!(ᶜχL_vec, ᶜM, ᶜρχ_vec)
     unrolled_foreach(StaticOneTo(K)) do i

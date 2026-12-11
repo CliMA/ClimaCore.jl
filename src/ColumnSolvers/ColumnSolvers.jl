@@ -324,9 +324,7 @@ end
         top = Operators.SetValue(jf_top),
     )
 
-    ᶜρχ_vec = Base.Broadcast.materialize(
-        Base.Broadcast.broadcasted(PackSVector{FT}(), ρχs...),
-    )
+    ᶜρχ_vec = PackSVector{FT}().(ρχs...)
     ᶜχ_vec = @. ᶜρχ_vec / to_ft(ρ)
     ᶠJF0_vec = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ_vec))
     ᶜrhs_vec = @. -Δt * ᶜdiff(ᶠJF0_vec)
