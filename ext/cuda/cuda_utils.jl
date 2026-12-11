@@ -142,6 +142,28 @@ function max_active_blocks(threads_per_block, regs_per_thread, shmem_per_block)
     return (max_blocks_per_sm * attrs.sm_count, limit)
 end
 
+# Resident warps per SM that a register count allows, by the register rules of
+# max_active_blocks above. Block size does not enter: the register file bounds
+# warps per scheduler, and that is the bound a cap moves.
+function max_warps_per_sm_by_regs(regs_per_thread, attrs = device_attributes())
+    warps_per_sm = fld(attrs.max_threads_per_sm, attrs.threads_per_warp)
+    iszero(regs_per_thread) && return warps_per_sm
+    regs_per_thread > attrs.max_regs_per_thread && return 0
+    allocated_regs_per_warp =
+        cld(regs_per_thread * attrs.threads_per_warp, attrs.regs_per_allocation) *
+        attrs.regs_per_allocation
+    max_regs_per_scheduler = fld(attrs.max_regs_per_sm, attrs.schedulers_per_sm)
+    by_regs = fld(max_regs_per_scheduler, allocated_regs_per_warp) * attrs.schedulers_per_sm
+    return min(warps_per_sm, by_regs)
+end
+
+# The largest register count below `regs` that allows more resident warps, or
+# nothing: warps fall in bands, so this is the only cap worth asking for.
+function band_edge_below(regs, attrs = device_attributes())
+    warps = max_warps_per_sm_by_regs(regs, attrs)
+    return findlast(r -> max_warps_per_sm_by_regs(r, attrs) > warps, 1:(regs - 1))
+end
+
 """
     DynamicShmem(region_bytes, region_threads)
 
@@ -478,6 +500,7 @@ const COLLECT_KERNEL_STATS =
     _getenv_bool("CLIMA_COLLECT_KERNEL_STATS"; default = false)
 const MAX_WAVES = Ref{Int}(16)
 const DSS_MAX_THREADS = Ref{Int}(256)
+const AUTO_REGISTER_CAP = Ref{Bool}(true)
 
 # Always reload when module is imported so precompilation doesn't make it "stick"
 function __init__()
@@ -488,6 +511,7 @@ function __init__()
     # 1024 is CUDA's threads-per-block limit; this cap feeds block sizes
     # directly, so a larger value would fail at the first kernel launch.
     DSS_MAX_THREADS[] = _getenv_int("CLIMA_DSS_MAX_THREADS", 256; max = 1024)
+    AUTO_REGISTER_CAP[] = _getenv_bool("CLIMA_AUTO_REGISTER_CAP"; default = true)
 end
 
 name_kernels_from_stack_trace() = NAME_KERNELS_FROM_STACK_TRACE[]
@@ -580,6 +604,49 @@ else
         shmem,
         convert = Val(false),
     )
+end
+
+# Which kernels the automatic cap considers and how much spill it accepts, in a
+# Ref so that tests can widen them: at most `max_warps` resident warps per
+# multiprocessor, a band edge at most `max_shed` registers below, and a local
+# frame that grows by at most `growth_pct` percent or `slack` bytes.
+const AUTO_REGISTER_CAP_LIMITS =
+    Ref((; max_warps = 16, max_shed = 12, growth_pct = 25, slack = 32))
+const AUTO_REGISTER_CAPS = Dict{Tuple{Type, Type}, Union{Int, Nothing}}()
+const AUTO_REGISTER_CAPS_LOCK = ReentrantLock()
+
+# The cap to compile a kernel with when its caller named none, decided once per
+# specialization. The launch grid is sized from the register count, so a kernel
+# a few registers past a band edge loses a fifth to a quarter of its resident
+# warps; when it is short of warps and the edge is close, it is compiled again
+# at the edge, and the cap is kept if it is honored within the spill budget.
+function auto_register_cap_for(call, name, key)
+    cached = @lock AUTO_REGISTER_CAPS_LOCK get(AUTO_REGISTER_CAPS, key, missing)
+    ismissing(cached) || return cached
+    cap = decide_register_cap(call, name, AUTO_REGISTER_CAP_LIMITS[])
+    @lock AUTO_REGISTER_CAPS_LOCK AUTO_REGISTER_CAPS[key] = cap
+    return cap
+end
+
+function decide_register_cap(call, name, limits)
+    plain = compile_kernel(call, name)
+    plain isa CUDA.HostKernel || return nothing # a shared memory level's bytes
+    regs = Int(CUDA.registers(plain))
+    edge = band_edge_below(regs)
+    (
+        max_warps_per_sm_by_regs(regs) <= limits.max_warps &&
+        !isnothing(edge) &&
+        regs - edge <= limits.max_shed
+    ) || return nothing
+    capped = compile_kernel(call, name; maxregs = edge)
+    capped isa CUDA.HostKernel || return nothing
+    local_bytes = _memory_bytes(CUDA.memory(plain), :local)
+    budget = max(local_bytes * (100 + limits.growth_pct) ÷ 100, local_bytes + limits.slack)
+    keep =
+        CUDA.registers(capped) <= edge &&
+        _memory_bytes(CUDA.memory(capped), :local) <= budget
+    @debug "Automatic register cap" name regs edge keep
+    return keep ? edge : nothing
 end
 
 """
@@ -679,6 +746,14 @@ launched, and the bytes it needs are returned instead (see `launch_slice_loop`).
 
     # Alternative to CUDA.@cuda that passes the kernel to launch_configuration.
     call = converted_kernel_call(f!, args)
+    # A caller that named a cap keeps it, in both directions: a count is a call
+    # site that knows its kernel's band, and `:none` is one that knows a cap
+    # costs it (see register_cap).
+    if maxregs === :none
+        maxregs = nothing
+    elseif AUTO_REGISTER_CAP[] && isnothing(maxregs)
+        maxregs = auto_register_cap_for(call, kernel_name, (F!, typeof(args)))
+    end
     kernel = compile_kernel(call, kernel_name; maxregs)
     kernel isa CUDA.HostKernel || return kernel # the bytes of a buffer beyond the level
     if !isnothing(config)

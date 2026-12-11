@@ -26,6 +26,14 @@ main
   holds for slices of 65 to 96 or 129 to 192 points, such as columns of 80 cell
   faces. Fewer warps of each block are then idle, and more blocks fit on each
   multiprocessor.
+- ![][badge-🚀performance] A GPU kernel that compiles a few registers past the
+  edge of an occupancy band, and is short of resident warps, is compiled again
+  with a register cap at the edge, and launched capped when the cap is honored
+  without spilling much. Over a coupled AMIP configuration this capped 3 of 696
+  kernel specializations, lowered device time by 0.9%, and left every output
+  bitwise identical. Set `CLIMA_AUTO_REGISTER_CAP=false` to compile as before,
+  or `maxregs = Val(:none)`, until now a synonym of `Val(:auto)`, to exclude one
+  loop over slices.
 
 v1.1.0
 -------

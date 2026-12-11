@@ -14,6 +14,7 @@ read once when the CUDA extension loads.
 | `CLIMA_DSS_MAX_THREADS`                    | `ClimaCoreCUDAExt` | Integer (default `256`, at most `1024`)     | Threads per block for the DSS kernels.                                                                                                                                                                 |
 | `CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE` | `ClimaCoreCUDAExt` | `true` or unset                             | Name each CUDA kernel after the call site that launched it, for profilers.                                                                                                                             |
 | `CLIMA_COLLECT_KERNEL_STATS`               | `ClimaCoreCUDAExt` | `true` or unset                             | Record per-launch statistics for kernel-configuration sweeps. Read at precompilation of the extension, so changing it requires recompiling.                                                            |
+| `CLIMA_AUTO_REGISTER_CAP`                  | `ClimaCoreCUDAExt` | `true` (default) or `false`                 | Compile a kernel with a register cap at the edge of the occupancy band it compiles into, when a second compile shows the cap is honored, buys resident warps, and costs little local memory.           |
 
 The `*_MAX_*` and kernel-naming variables are read when the extension loads;
 changing them requires a new Julia session. [`perf/sweep_kernel_configs.jl`](https://github.com/CliMA/ClimaCore.jl/blob/main/perf/sweep_kernel_configs.jl) sweeps them. The defaults
