@@ -7,85 +7,73 @@
 # Mass-weighted column projection and top-down flux integration
 # ----------------------------------------------------------------------------
 
-# Zero `SVector{2, FT}` seed for paired column reductions `(∑ J D, ∑ J ρ)`.
-struct ZeroPair{FT} end
-@inline (::ZeroPair{FT})(_) where {FT} = StaticArrays.SVector(zero(FT), zero(FT))
-
-# Cell-weighted `(J D, J ρ)` as an `SVector{2, FT}` for one-pass reduction.
-struct WeightedPair{FT} end
-@inline (::WeightedPair{FT})(J_k, D_k, ρ_k) where {FT} =
-    StaticArrays.SVector(
-        convert(FT, J_k) * convert(FT, D_k),
-        convert(FT, J_k) * convert(FT, ρ_k),
-    )
+# Cell-weighted `(J D, J ρ)` as an `SVector` for one-pass reduction.
+@inline function weighted_pair(J_k, D_k, ρ_k)
+    J, D, ρ = promote(J_k, D_k, ρ_k)
+    return StaticArrays.SVector(J * D, J * ρ)
+end
 
 # Projection coefficient `α = (∑ J D) / (∑ J ρ)` (zero when `∑ J ρ ≤ 0`).
-struct PairRatio{FT} end
-@inline function (::PairRatio{FT})(pair) where {FT}
-    z = zero(FT)
+@inline function pair_ratio(pair)
     sum_JD, sum_Jρ = pair[1], pair[2]
-    is_empty = sum_Jρ <= z
-    return ifelse(is_empty, z, sum_JD / ifelse(is_empty, one(FT), sum_Jρ))
+    is_empty = sum_Jρ <= zero(sum_Jρ)
+    return ifelse(is_empty, zero(sum_JD), sum_JD / ifelse(is_empty, one(sum_Jρ), sum_Jρ))
 end
 
 # Extensive projected cell tendency `J (D - α ρ)`.
-struct ProjectedTendency{FT} end
-@inline function (::ProjectedTendency{FT})(J_k, D_k, ρ_k, α) where {FT}
-    return convert(FT, J_k) * muladd(-α, convert(FT, ρ_k), convert(FT, D_k))
+@inline function projected_tendency(J_k, D_k, ρ_k, α_k)
+    J, D, ρ, α = promote(J_k, D_k, ρ_k, α_k)
+    return J * muladd(-α, ρ, D)
 end
 
 # Column sums `(∑ J D, ∑ J ρ)` from one reduction, on the first level.
-@inline function _column_pair_sums(::Type{FT}, ᶜD, ᶜρ, ᶜJ) where {FT}
-    z = zero(FT)
-    zero_pair = ZeroPair{FT}()
+@inline function _column_pair_sums(ᶜD, ᶜρ, ᶜJ)
     ᶜJ1 = Fields.level(ᶜJ, 1)
-    s_pair = @. zero_pair(ᶜJ1)
+    ᶜD1 = Fields.level(ᶜD, 1)
+    ᶜρ1 = Fields.level(ᶜρ, 1)
+    s_pair = @. zero(weighted_pair(ᶜJ1, ᶜD1, ᶜρ1))
     Operators.column_reduce!(
         +,
         s_pair,
-        Base.Broadcast.broadcasted(WeightedPair{FT}(), ᶜJ, ᶜD, ᶜρ);
-        init = StaticArrays.SVector(z, z),
+        Base.Broadcast.broadcasted(weighted_pair, ᶜJ, ᶜD, ᶜρ);
+        init = zero(eltype(s_pair)),
         reverse = true,
     )
     return s_pair
 end
 
 # Per-column `foreach_column` functor computing `α = (∑ J D) / (∑ J ρ)`.
-struct ProjectFluxDivOp{FT} end
+struct ProjectFluxDivOp end
 
-@inline function (::ProjectFluxDivOp{FT})(α_pt, ᶜD, ᶜρ, ᶜJ) where {FT}
-    s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
-    pair_ratio = PairRatio{FT}()
+@inline function (::ProjectFluxDivOp)(α_pt, ᶜD, ᶜρ, ᶜJ)
+    s_pair = _column_pair_sums(ᶜD, ᶜρ, ᶜJ)
     @. α_pt = pair_ratio(s_pair)
     return nothing
 end
 
 # Per-column `foreach_column` functor integrating `J (D - α ρ)` top-down into
 # face fluxes.
-struct IntegrateMassFluxOp{FT, IsCT3} end
+struct IntegrateMassFluxOp{IsCT3} end
 
-@inline function (::IntegrateMassFluxOp{FT, IsCT3})(
+@inline function (::IntegrateMassFluxOp{IsCT3})(
     ᶠmass_flux,
     ᶜD,
     ᶜρ,
     ᶜJ,
     ᶠJ,
-) where {FT, IsCT3}
-    z = zero(FT)
-    s_pair = _column_pair_sums(FT, ᶜD, ᶜρ, ᶜJ)
-    pair_ratio = PairRatio{FT}()
-    proj_tend = ProjectedTendency{FT}()
+) where {IsCT3}
+    s_pair = _column_pair_sums(ᶜD, ᶜρ, ᶜJ)
     α = @. pair_ratio(s_pair)
-    ᶜterm = @. proj_tend(ᶜJ, ᶜD, ᶜρ, α)
+    ᶜterm = @. projected_tendency(ᶜJ, ᶜD, ᶜρ, α)
     ᶠJF = @. zero(ᶠJ)
+    z = zero(eltype(ᶠJF))
     Operators.column_accumulate!(+, ᶠJF, ᶜterm; init = z, reverse = true)
     ᶠset_zero = Operators.SetBoundaryOperator(;
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
     if IsCT3
-        to_ft = ToFT{FT}()
-        @. ᶠmass_flux = Geometry.Contravariant3Vector(ᶠset_zero(ᶠJF) / to_ft(ᶠJ))
+        @. ᶠmass_flux = Geometry.Contravariant3Vector(ᶠset_zero(ᶠJF) / ᶠJ)
     else
         @. ᶠmass_flux = ᶠset_zero(ᶠJF)
     end
@@ -117,10 +105,9 @@ function project_column_flux_divergence!(
         throw(ArgumentError("ᶜD must live on the same space as ᶜρ"))
     DataLayouts.nlevels(Fields.field_values(α)) == 1 ||
         throw(ArgumentError("α must have 1 vertical level"))
-    FT = Spaces.undertype(cspace)
     ᶜJ = Fields.local_geometry_field(cspace).J
     DataLayouts.foreach_column(
-        ProjectFluxDivOp{FT}(),
+        ProjectFluxDivOp(),
         α,
         ᶜD,
         ᶜρ,
@@ -157,12 +144,11 @@ function integrate_column_mass_flux!(
     fspace = Spaces.face_space(cspace)
     axes(ᶠmass_flux) == fspace ||
         throw(ArgumentError("ᶠmass_flux must live on Spaces.face_space(axes(ᶜρ))"))
-    FT = Spaces.undertype(cspace)
     ᶜJ = Fields.local_geometry_field(cspace).J
     ᶠJ = Fields.local_geometry_field(fspace).J
     is_ct3 = eltype(ᶠmass_flux) <: Geometry.Contravariant3Vector
     DataLayouts.foreach_column(
-        IntegrateMassFluxOp{FT, is_ct3}(),
+        IntegrateMassFluxOp{is_ct3}(),
         ᶠmass_flux,
         ᶜD,
         ᶜρ,
