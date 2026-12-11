@@ -113,7 +113,7 @@ end
 Finite-difference operator computing the face Courant number
 `Δt * |ᶠJF| / max(min(M_lo, M_hi), floatmin(FT))` on interior faces (`0` on boundary faces)
 from an extensive face mass flux `ᶠJF` and extensive cell masses `ᶜmass = J * ρ`, reading
-`ᶜmass` once in shared memory. Used alongside [`FCTCellRatios`](@ref) to attenuate
+`ᶜmass` once in shared memory. Used alongside `FCTCellRatios` to attenuate
 antidiffusive fluxes above Courant number 1 and gate pre-transport neighbor bounds.
 """
 struct FaceCourantC2F{FT} <: FiniteDifferenceOperator
@@ -156,7 +156,7 @@ end
     FCTCellRatios{NonNeg}()
 
 Finite-difference operator computing Zalesak [zalesak1979fully](@cite) cell flux-correction
-ratios [`FCTRatios`](@ref)`(R_plus, R_minus)` on cell centers from
+ratios `FCTRatios(R_plus, R_minus)` on cell centers from
 `(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)`. Pre-transport neighbor bounds from `ᶜχ0` are included where
 both incident faces have `ᶠc_face ≤ 1`. When `NonNeg == true`, the lower bound is clamped
 to `max(χ_min, 0)`.
@@ -247,7 +247,7 @@ end
 
 Finite-difference operator applying the Zalesak [zalesak1979fully](@cite) limited
 antidiffusive flux update `ρ_new * χL + (α_bot * A_bot - α_top * A_top) / J` on cell
-centers from `(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds [`FCTRatios`](@ref). Boundary
+centers from `(ρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)` where `ᶜR` holds `FCTRatios`. Boundary
 antidiffusive fluxes `ᶠA` are assumed zero.
 """
 struct FCTAntidiffusiveUpdate <: FiniteDifferenceOperator end

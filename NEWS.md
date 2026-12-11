@@ -5,12 +5,10 @@ main
 -------
 
 - ![][badge-✨feature/enhancement] `Operators` adds metric-free difference
-  operators (`FaceDifferenceF2C`, `CenterDifferenceC2F`) and finite-difference
-  operators for stretched-grid third-order upwind reconstruction
-  (`Upwind3rdOrderFaceIncrementC2F`), face Courant numbers (`FaceCourantC2F`),
-  and conservative Zalesak flux-corrected transport (`zalesak_ratio`,
-  `FCTRatios`, `FCTCellRatios`, `FCTAntidiffusiveUpdate`) in fused
-  `foreach_column` loops.
+  operators (`FaceDifferenceF2C`, `CenterDifferenceC2F`), a stretched-grid
+  third-order upwind reconstruction (`Upwind3rdOrderFaceIncrementC2F`), and the
+  Zalesak flux-correction ratio (`zalesak_ratio`) for fused `foreach_column`
+  loops.
 - ![][badge-✨feature/enhancement] The new `ColumnSolvers` module provides
   fusion-based column solvers built on `DataLayouts.foreach_column`,
   `Operators`, and batched `MatrixFields.single_field_solve!`:

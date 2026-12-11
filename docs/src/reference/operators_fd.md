@@ -140,16 +140,12 @@ FaceDifferenceF2C
 CenterDifferenceC2F
 ```
 
-## Stretched-grid upwind and Zalesak FCT operators
+## Stretched-grid upwind reconstruction and Zalesak ratio
 
-Finite-difference operators for stretched-grid third-order upwind reconstruction
-and conservative Zalesak flux-corrected transport in fused `foreach_column` loops.
+The stretched-grid third-order upwind reconstruction and the Zalesak ratio of
+the flux-corrected transport in `ColumnSolvers.implicit_vertical_transport!`.
 
 ```@docs
-zalesak_ratio
-FCTRatios
 Upwind3rdOrderFaceIncrementC2F
-FaceCourantC2F
-FCTCellRatios
-FCTAntidiffusiveUpdate
+zalesak_ratio
 ```
