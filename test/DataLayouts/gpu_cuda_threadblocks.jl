@@ -1,5 +1,6 @@
 ENV["CLIMACOMMS_DEVICE"] = "CUDA"
 using Test
+import CUDA
 import ClimaCore
 import ClimaCore.DataLayouts
 import ClimaComms
@@ -35,4 +36,132 @@ end
     @test DataLayouts.partition(ext.ThisSubBlock{96}()) == ext.ThisWarp()
     @test DataLayouts.is_subscope(ext.ThisSubBlock{96}(), ext.ThisKernel())
     @test ext.warps_to_threads(ext.ThisSubBlock{96}()) == ext.ThisSubBlock{4}()
+end
+
+# The O(1) is_subscope methods for CUDA scopes must constant-fold and agree with
+# the partition chain across all scope combinations (including non-power-of-two
+# warp-multiple sub-blocks and varying shared-memory parameters), and accept any
+# sub-block whose thread count evenly divides the parent's.
+@testset "O(1) is_subscope matches partition chain" begin
+    # Initialize the CUDA context before generated `shmem_level_bytes` queries
+    # device attributes inside `ThisSubBlock{N}()`.
+    CUDA.device()
+    val_is_subscope(a, b) = Val(DataLayouts.is_subscope(a, b))
+    function ref_is_subscope(sub, scope)
+        sub == scope && return true
+        scope isa ext.ThisKernel && sub isa ext.ThisCooperativeGroup && return true
+        scope isa ext.ThisBlock && sub isa ext.ThisSubBlock && return true
+        if sub isa ext.ThisSubBlock && scope isa ext.ThisSubBlock
+            DataLayouts.static_num_threads(sub) == DataLayouts.static_num_threads(scope) &&
+                return true
+        end
+        p = DataLayouts.partition(scope)
+        return p != scope && ref_is_subscope(sub, p)
+    end
+    scopes = (
+        ext.ThisHost(),
+        ext.ThisKernel(),
+        ext.ThisBlock(),
+        DataLayouts.ThisThread(),
+        DataLayouts.ThisThreadPool(),
+        ext.ThisSubBlock{2}(),
+        ext.ThisSubBlock{4}(),
+        ext.ThisSubBlock{8}(),
+        ext.ThisSubBlock{16}(),
+        ext.ThisSubBlock{32}(),
+        ext.ThisSubBlock{64}(),
+        ext.ThisSubBlock{96}(),
+        ext.ThisSubBlock{128}(),
+        ext.ThisSubBlock{32, 0}(),
+        ext.ThisSubBlock{16, 0}(),
+    )
+    for a in scopes, b in scopes
+        @test @inferred(val_is_subscope(a, b)) === Val(ref_is_subscope(a, b))
+    end
+    @test @inferred(
+        val_is_subscope(ext.ThisSubBlock{64, 0}(), ext.ThisSubBlock{192, 0}())
+    ) === Val(true)
+    @test @inferred(
+        val_is_subscope(ext.ThisSubBlock{64, 0}(), ext.ThisSubBlock{96, 0}())
+    ) === Val(false)
+end
+
+# Verify `subwarp_lanes` directly on the device for power-of-two sub-warp sizes
+# `N <= 32`, including partial warps where fewer than 32 threads are active.
+@testset "subwarp_lanes device masks" begin
+    function record_masks_kernel!(out, subwarp_lanes_fn, scope, nthreads_total)
+        tid = (CUDA.blockIdx().x - Int32(1)) * CUDA.blockDim().x + CUDA.threadIdx().x
+        if tid <= nthreads_total
+            @inbounds out[tid] = subwarp_lanes_fn(scope)
+        end
+        return nothing
+    end
+    for N in (2, 4, 8, 16, 32)
+        for n_subwarps in (1, 3, 5)
+            nthreads = N * n_subwarps
+            # Launch a single block of `nthreads` so non-multiples of 32 form a
+            # partial last warp.
+            out = CUDA.zeros(UInt32, nthreads)
+            CUDA.@cuda threads = nthreads blocks = 1 record_masks_kernel!(
+                out,
+                ext.subwarp_lanes,
+                ext.ThisSubBlock{N, 0}(),
+                Int32(nthreads),
+            )
+            host = Array(out)
+            for tid in 1:nthreads
+                warp_idx = (tid - 1) ÷ 32
+                lane_in_warp = (tid - 1) % 32
+                warp_active = min(32, nthreads - 32 * warp_idx)
+                active_mask = UInt32(0xffffffff) >> (32 - warp_active)
+                sub_base = lane_in_warp & ~(N - 1)
+                raw_lanes =
+                    N == 32 ? UInt32(0xffffffff) :
+                    ((UInt32(1) << N) - UInt32(1)) << sub_base
+                @test host[tid] === (raw_lanes & active_mask)
+            end
+        end
+    end
+end
+
+# Sub-warp barriers (`N <= 32`) must name only the calling sub-warp's active lanes
+# (per CUDA's `__syncwarp(mask)` contract), and block barriers (`N > 32`) must work
+# under divergent per-column iteration counts. Each iteration exchanges values across
+# threads in the column via a cyclic neighbor read so a missing barrier produces
+# wrong results.
+@testset "sub-warp and block synchronize with divergent sibling columns" begin
+    for Nv in (2, 4, 8, 10, 16, 31, 33, 64), Nh in (1, 3)
+        data = DataLayouts.VIJFH{Float32, Nv, 1, 1, nothing}(CUDA.CuArray{Float32}, Nh)
+        buf = similar(data)
+        host_init = Array{Float32}(undef, Nv, 1, 1, 1, Nh)
+        for h in 1:Nh, v in 1:Nv
+            host_init[v, 1, 1, 1, h] = Float32(v)
+        end
+        copyto!(parent(data), host_init)
+        DataLayouts.foreach_column(data, buf; enumerate = Val(true)) do idx, col, tmp
+            scope = DataLayouts.DataScope(col)
+            rank = Int(DataLayouts.thread_rank(scope))
+            stride = Int(DataLayouts.num_threads(scope))
+            n_iters = isodd(idx[3]) ? 3 : 1
+            for _ in 1:n_iters
+                tmp .= col
+                DataLayouts.synchronize(scope)
+                # Shift each level from its cyclic neighbor (written by another
+                # thread in the same sub-block) and add 1.
+                for v in rank:stride:Nv
+                    src = v == Nv ? 1 : v + 1
+                    @inbounds col[v] = tmp[src] + Float32(1)
+                end
+                DataLayouts.synchronize(scope)
+            end
+        end
+        host = Array(parent(data))
+        for h in 1:Nh
+            k = isodd(h) ? 3 : 1
+            for v in 1:Nv
+                src = mod1(v + k, Nv)
+                @test host[v, 1, 1, 1, h] == Float32(src + k)
+            end
+        end
+    end
 end

@@ -12,15 +12,6 @@ import StaticArrays
     return shuffle_components(shfl, value)
 end
 
-# Mask of the active lanes in the calling thread's sub-warp.
-@inline function subwarp_lanes(::ThisSubBlock{N}) where {N}
-    lane_index = DataLayouts.thread_rank(ThisWarp()) - one(UInt32)
-    lanes =
-        N == THREADS_PER_WARP ? CUDA.FULL_MASK :
-        ((one(UInt32) << N) - one(UInt32)) << (lane_index & ~UInt32(N - 1))
-    return lanes & (CUDA.FULL_MASK >> (THREADS_PER_WARP - num_active_threads(ThisWarp())))
-end
-
 @inline shuffle_components(shfl::F, x::Union{Tuple, NamedTuple}) where {F} =
     map(Base.Fix1(shuffle_components, shfl), x)
 @inline shuffle_components(
