@@ -190,9 +190,20 @@ const ThisWarp = ThisSubBlock{THREADS_PER_WARP}
 # at :auto, which leaves the count to ptxas, and the given count otherwise, under which
 # ptxas spills what does not fit to local memory. No cap is the default, since a cap that
 # suits one body (more blocks resident) pessimizes another (spills), so it is chosen per loop.
+#
+# On devices of compute capability below 7.0 (such as the P100), every capped kernel is
+# compiled with a cap of 255 registers. This is no cap, since no thread can have more
+# registers. ptxas miscompiles some capped kernels for these devices. A cap can leave the
+# slow path of a `Float32` division without free registers. The path then saves a register
+# of its caller to local memory, uses it, and reloads it before returning. ptxas makes
+# neither the return nor the caller wait for the reload. The caller can then read the
+# register before the reload completes. Which caps do this depends on the kernel, so no
+# lower cap is safe for every kernel. The cap is 255 rather than `nothing`, so that it is an
+# `Int` on every device. This avoids a dynamic dispatch at every launch.
 register_cap(::Val{:none}, _) = nothing
 register_cap(::Val{:auto}, _) = nothing
-register_cap(::Val{R}, _) where {R} = Int(R)
+register_cap(::Val{R}, _) where {R} =
+    CUDA.capability(CUDA.device()) < v"7" ? 255 : Int(R)
 
 # A sub-block of a power of two threads is halved until it holds MIN_THREADS_PER_SUBBLOCK
 # threads, which are partitioned into single threads. Any other sub-block holds a multiple
