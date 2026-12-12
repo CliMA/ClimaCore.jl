@@ -695,20 +695,18 @@ steps:
   - group: "Perf: Fields"
     steps:
 
-      - label: "Perf: FieldVector copyto + broadcast fusion"
+      - label: "Perf: FieldVector copyto"
         key: "cpu_field_benchmarks"
         retry: *retry_policy
         command:
           - "julia --color=yes --project=.buildkite test/Fields/benchmark_fieldvectors.jl"
-          - "julia --color=yes --project=.buildkite test/Fields/benchmark_field_multi_broadcast_fusion.jl"
 
-      - label: "Perf: FieldVector copyto + broadcast fusion (gpu)"
+      - label: "Perf: FieldVector copyto (gpu)"
         key: "gpu_field_benchmarks"
         retry: *retry_policy
         command:
           - "julia --project=.buildkite -e 'using CUDA; CUDA.versioninfo()'"
           - "julia --color=yes --project=.buildkite test/Fields/benchmark_fieldvectors.jl"
-          - "julia --color=yes --project=.buildkite test/Fields/benchmark_field_multi_broadcast_fusion.jl"
         env:
           CLIMACOMMS_DEVICE: "CUDA"
         agents:

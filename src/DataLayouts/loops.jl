@@ -77,8 +77,7 @@ end
 # Number of points in each slice that op generates from arg, measured from the
 # slice via inferred_size so slice_subscope stays statically inferrable; a
 # non-inferrable size is treated as unbounded, stopping slice_subscope's descent
-# at the largest scope. A view slice contains one point by definition (point
-# slices of fused broadcasts have inconsistent inferred_size across args).
+# at the largest scope. A view slice contains one point by definition.
 @inline num_slice_points(::typeof(view), arg) = 1
 @inline function num_slice_points(op::O, arg) where {O}
     slice = @inbounds op(arg, Tuple(first(each_slice_index(op, arg)))...)
@@ -975,11 +974,6 @@ end
     !(parent(data) isa Union{StaticArrays.StaticArray, RegisterPointView})
 @inline reads_shared_points(bc::LazyDataLayout) =
     unrolled_any(reads_shared_points, layout_args(bc))
-@inline reads_shared_points(bc::FusedMultiBroadcast) =
-    unrolled_any(
-        pair -> reads_shared_points(pair.first) || reads_shared_points(pair.second),
-        bc.pairs,
-    )
 
 # A statement of a slice loop that writes or reads such a point waits for the statements before
 # it, and the statements after it wait for it.
@@ -1121,20 +1115,6 @@ end
     synchronize_shared_points(scope, dest, arg)
     call_post_op_callback() && post_op_callback(dest, dest, arg; mask)
     return dest
-end
-
-@inline @noconsts function Base.copyto!(bc::FusedMultiBroadcast; kwargs...)
-    synchronize_shared_points(DataScope(bc), bc)
-    foreach_point(bc; kwargs...) do bc_point
-        unrolled_foreach(bc_point.pairs) do (dest_point, arg_point)
-            @inbounds dest_point[] =
-                Broadcast._broadcast_getindex(arg_point, CartesianIndex())
-        end
-    end
-    synchronize_shared_points(DataScope(bc), bc)
-    unrolled_foreach(pair -> share_single_point!(pair.first), bc.pairs)
-    call_post_op_callback() && post_op_callback(bc, bc; kwargs...)
-    return bc
 end
 
 @inline Base.copy(arg::MaybeLazyDataLayout) = copyto!(similar(arg), arg)

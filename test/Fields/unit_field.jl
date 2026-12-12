@@ -1761,6 +1761,4 @@ end
     end
 end
 
-include("unit_field_multi_broadcast_fusion.jl")
-
 nothing

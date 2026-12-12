@@ -308,7 +308,7 @@ Base.@propagate_inbounds Base.getindex(bc::PointwiseBroadcasted, index::PointInd
     getindex(field_values(bc), index)
 
 # Extend the DataLayout methods of IndexStyle and eachindex to Field broadcasts.
-const LazyFieldOrData = Union{MaybeLazyField, DataLayouts.IndexableData}
+const LazyFieldOrData = Union{MaybeLazyField, DataLayouts.MaybeLazyDataLayout}
 Base.IndexStyle(bc::LazyField) = IndexStyle(field_values(bc))
 DataLayouts.first_indexable(arg::MaybeLazyField) = field_values(arg)
 Base.eachindex(arg::LazyFieldOrData, args::LazyFieldOrData...) =
@@ -336,23 +336,6 @@ Base.eachindex(arg::LazyFieldOrData, args::LazyFieldOrData...) =
 )
     copyto!(field_values(dest), Base.Broadcast.instantiate(field_values(bc)), mask)
     return dest
-end
-
-# Fused multi-broadcast entry point for Fields. The mask argument must be
-# constrained to DataMask because an unconstrained second argument makes this
-# ambiguous with copyto! methods that only constrain their second arguments,
-# like the ones for Lmul and Rmul in ArrayLayouts.
-@noconsts function Base.copyto!(
-    fmbc::FusedMultiBroadcast{T};
-    mask::DataLayouts.DataMask = get_mask(axes(first(fmbc.pairs).first)),
-) where {N, T <: NTuple{N, Pair{<:Field, <:Any}}}
-    fmb_data = FusedMultiBroadcast(
-        map(fmbc.pairs) do pair
-            bc = Base.Broadcast.instantiate(field_values(pair.second))
-            Pair(field_values(pair.first), bc)
-        end,
-    )
-    copyto!(fmb_data; mask)
 end
 
 # By default, broadcasted Vals are put in Refs, leading to type instabilities
