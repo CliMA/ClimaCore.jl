@@ -627,7 +627,14 @@ function ξ_at_nodal_point(FT, quadrature_style, i, j)
     return SVector(quad_points[i], quad_points[j])
 end
 
-@noconsts function ∂f∂ξ_at_nodal_point(f, FT, quadrature_style, autodiff_metric, i, j)
+@noconsts function ∂f∂ξ_at_nodal_point(
+    f,
+    ::Type{FT},
+    quadrature_style,
+    autodiff_metric,
+    i,
+    j,
+) where {FT}
     if autodiff_metric
         ξ = ξ_at_nodal_point(FT, quadrature_style, i, j)
         return ForwardDiff.jacobian(f, ξ)

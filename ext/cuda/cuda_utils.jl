@@ -507,6 +507,7 @@ const CLIMACORE_IGNORE_FUNCS = (
     :materialize,
     :materialize!,
     :copyto!,
+    :copyto_by_slices!,
     :foreach,
     :unrolled_foreach,
     Symbol("macro expansion"),
@@ -520,11 +521,6 @@ const CLIMACORE_IGNORE_FUNCS = (
     mod_name = fullname(mod)[1]
     mod_name == :ClimaCore && frame.func::Symbol ∈ CLIMACORE_IGNORE_FUNCS && return false
     return mod_name ∉ IGNORE_MODULES
-end
-
-# Extract file path from a MethodInstance as a string
-@inline function fpath_from_method_instance(mi::Core.MethodInstance)
-    return string(mi.def.file::Symbol)::String
 end
 
 # Arguments are converted once per launch, before its kernel is compiled: CUDA.jl v6
@@ -642,38 +638,37 @@ launched, and the bytes it needs are returned instead (see `launch_slice_loop`).
             stack = stacktrace()
             first_relevant_index = findfirst(is_relevant_frame, stack)
             if !isnothing(first_relevant_index)
-                # Don't include file if this is inside an NVTX annotation
                 frame = stack[first_relevant_index]::Base.StackTraces.StackFrame
+                # A function defined by a macro, such as NVTX.@annotate, reports the
+                # macro's file, and the line of its body is in the macro expansion frames
+                # inlined below it, so the innermost of those names the call site.
+                call_site = frame
+                for index in (first_relevant_index - 1):-1:1
+                    inner = stack[index]::Base.StackTraces.StackFrame
+                    inner.inlined && inner.func === Symbol("macro expansion") || break
+                    call_site = inner
+                end
                 func_name = string(frame.func)
                 if contains(func_name, "#")
                     func_name = split(func_name, "#")[1]
                 end
-                frame_method =
-                    frame.linfo isa Core.CodeInstance ? frame.linfo.def : frame.linfo
-                fp_split =
-                    splitpath(fpath_from_method_instance(frame_method::Core.MethodInstance))
-                if "NVTX" in fp_split
-                    fp_string = "_NVTX"
-                    line_string = ""
-                else
-                    # Trim base directory off of file path to shorten
-                    package_index = findfirst(fp_split) do part
-                        startswith(part, "Clima")
-                    end
-                    if isnothing(package_index)
-                        package_index = findfirst(p -> p == ".julia", fp_split)
-                    end
-                    if isnothing(package_index)
-                        package_index = findfirst(p -> p == "src", fp_split)
-                    end
-                    if isnothing(package_index)
-                        package_index = 1
-                    end
-                    fp_string =
-                        "_FILE_" *
-                        string(joinpath(fp_split[package_index:end]...))
-                    line_string = "_L" * string(frame.line)
+                fp_split = splitpath(string(call_site.file))
+                # Trim base directory off of file path to shorten
+                package_index = findfirst(fp_split) do part
+                    startswith(part, "Clima")
                 end
+                if isnothing(package_index)
+                    package_index = findfirst(p -> p == ".julia", fp_split)
+                end
+                if isnothing(package_index)
+                    package_index = findfirst(p -> p == "src", fp_split)
+                end
+                if isnothing(package_index)
+                    package_index = 1
+                end
+                fp_string =
+                    "_FILE_" * string(joinpath(fp_split[package_index:end]...))
+                line_string = "_L" * string(call_site.line)
                 name_str = string(func_name) * fp_string * line_string
                 kernel_name = replace(name_str, r"[^A-Za-z0-9]" => "_")
             end

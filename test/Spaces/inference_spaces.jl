@@ -69,7 +69,7 @@ end
         )
         n_found = length(JET.get_reports(result))
         # Measured at Float32, GLL{4}, on a CenterExtrudedFiniteDifferenceSpace.
-        n_allowed = 107
+        n_allowed = 9
         @test n_found ≤ n_allowed
         if n_found < n_allowed
             @info "Inference may have improved for _SpectralElementGrid2D: (n_found, n_allowed) = ($n_found, $n_allowed)"
