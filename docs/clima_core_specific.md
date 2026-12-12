@@ -20,6 +20,7 @@ ClimaCore.jl provides the dynamical core infrastructure for [CliMA](https://clim
 | Fields            | `src/Fields/`                                  | `Field` type — the primary user-facing data container on a space               |
 | Operators         | `src/Operators/`                               | Spectral element and finite-difference differential operators                  |
 | MatrixFields      | `src/MatrixFields/`                            | Banded matrix fields for implicit vertical solvers                             |
+| ColumnSolvers     | `src/ColumnSolvers/`                           | Column-wise implicit vertical PDE solvers (diffusion and FCT transport)        |
 | Hypsography       | `src/Hypsography/`                             | Terrain-following coordinate transforms                                        |
 | Limiters          | `src/Limiters/`                                | Flux limiters for transport                                                    |
 | Remapping         | `src/Remapping/`                               | Interpolation and remapping between spaces                                     |

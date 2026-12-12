@@ -4,6 +4,20 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] `Operators` adds metric-free difference
+  operators (`FaceDifferenceF2C`, `CenterDifferenceC2F`), a stretched-grid
+  third-order upwind reconstruction (`Upwind3rdOrderFaceIncrementC2F`), and the
+  Zalesak flux-correction ratio (`zalesak_ratio`) for fused `foreach_column`
+  loops.
+- ![][badge-✨feature/enhancement] The new `ColumnSolvers` module provides
+  fusion-based column solvers built on `DataLayouts.foreach_column`,
+  `Operators`, and batched `MatrixFields.single_field_solve!`:
+  `implicit_vertical_diffusion!` (conservative backward-Euler vertical
+  diffusion with prescribed boundary fluxes and an optional output of the
+  realized face fluxes), `implicit_vertical_transport!`
+  (implicit donor-cell vertical transport with third-order antidiffusive flux
+  and Zalesak FCT limiting), and `integrate_column_mass_flux!`
+  (mass-weighted column projection and top-down flux integration).
 - ![][badge-🐛bugfix] Under MPI, `InputOutput.HDF5Writer` with `overwrite = false`
   no longer hangs when the processes disagree on whether the file exists.
 - ![][badge-🐛bugfix] Masked fields written by `InputOutput.HDF5Writer` under MPI

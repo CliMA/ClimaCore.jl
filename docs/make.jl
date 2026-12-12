@@ -171,6 +171,7 @@ withenv("GKSwstype" => "nul") do
                 "Limiters" => "reference/limiters.md",
                 "Hypsography" => "reference/hypsography.md",
                 "MatrixFields" => "reference/matrix_fields.md",
+                "ColumnSolvers" => "reference/column_solvers.md",
                 "Remapping" => "reference/remapping.md",
                 "Visualize" => "reference/visualize.md",
                 "Input/Output" => "reference/input_output.md",
