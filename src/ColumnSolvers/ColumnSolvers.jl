@@ -1,0 +1,654 @@
+"""
+    ColumnSolvers
+
+Column-wise implicit solvers for vertical PDE operators built on ClimaCore's
+fusion interface (`DataLayouts.foreach_column`, `Operators`, and
+`MatrixFields.single_field_solve!`) for CPUs and GPUs.
+
+  - [`implicit_vertical_diffusion!`](@ref): conservative backward-Euler vertical
+    diffusion of one or more cell-center `Field`s.
+  - [`implicit_vertical_transport!`](@ref): implicit donor-cell vertical
+    transport with optional third-order antidiffusive flux and Zalesak FCT
+    limiting of one or more cell-center `Field`s.
+  - [`integrate_column_mass_flux!`](@ref): mass-weighted column projection and
+    top-down integration of a vertical flux divergence into extensive or
+    `Contravariant3Vector` face mass fluxes.
+"""
+module ColumnSolvers
+
+import StaticArrays
+using UnrolledUtilities
+
+import ..DataLayouts
+import ..Fields
+import ..Geometry
+import ..Grids
+import ..Spaces
+import ..Operators
+import ..MatrixFields
+
+"""
+    extensive_face_flux(flux, lg)
+
+Return the upward-positive extensive flux `JF` through a face with
+[`Geometry.LocalGeometry`](@ref) `lg`: a `Real` `flux` as it is, a rank-1
+`Geometry.AbstractTensor{1}` (such as `Geometry.Covariant3Vector` or
+`Geometry.Contravariant3Vector`) as `Geometry.Jcontravariant3(flux, lg)`, and `nothing`
+as zero.
+"""
+@inline extensive_face_flux(flux::Real, _) = flux
+@inline extensive_face_flux(flux::Geometry.AbstractTensor{1}, lg) =
+    Geometry.Jcontravariant3(flux, lg)
+@inline extensive_face_flux(::Nothing, lg) = zero(typeof(lg.J))
+
+# ----------------------------------------------------------------------------
+# Internal helpers and single-read F2C / C2F operators
+# ----------------------------------------------------------------------------
+
+# Named pointwise functors and helpers for the broadcasts inside
+# `foreach_column` bodies, shared by the diffusion and transport solves.
+
+# Extract component `i` of an `SVector` without capturing a closure variable.
+struct GetComp
+    i::Int
+end
+@inline (g::GetComp)(v) = @inbounds v[g.i]
+
+# Convert a plain `AbstractFloat` or `Integer` scalar argument (such as `Δt` or
+# a scalar boundary flux) to the space's float type `FT`, leaving other values
+# (such as `Geometry` vectors or dual numbers) unchanged so they promote
+# naturally.
+struct ConvertScalarToSpace{FT} end
+@inline (::ConvertScalarToSpace{FT})(x::Union{AbstractFloat, Integer}) where {FT} =
+    convert(FT, x)
+@inline (::ConvertScalarToSpace{FT})(x) where {FT} = x
+
+# Batch size for SVector-batched `MatrixFields.single_field_solve!` so that PCR
+# row exchanges stay within `:medium` shared memory on GPUs (66 B/thread on an
+# A100):
+#   Float32: (3 + 8) * 4 = 44 B/level <= 66 B
+#   Float64: (3 + 4) * 8 = 56 B/level <= 66 B
+@inline _batch_chunk_size(::Type{FT}) where {FT} = sizeof(FT) <= 4 ? Val(8) : Val(4)
+
+@inline _per_tracer_tuple(arg::Tuple{Vararg{Any, N}}, ::Val{N}, _) where {N} = arg
+@inline _per_tracer_tuple(arg::Tuple, ::Val{N}, name) where {N} = throw(
+    ArgumentError("$name tuple length ($(length(arg))) must match ρχs ($N)"),
+)
+@inline _per_tracer_tuple(arg, ::Val{N}, _) where {N} = ntuple(Returns(arg), Val(N))
+
+# Validate center/face spaces of a column solve.
+function _column_solve_spaces(ρχs, ρ, ᶠx, ρ_name, ᶠx_name)
+    cspace = axes(ρ)
+    Spaces.staggering(cspace) isa Grids.CellCenter ||
+        throw(ArgumentError("$ρ_name must live on a cell-center space"))
+    fspace = Spaces.face_space(cspace)
+    axes(ᶠx) == fspace || throw(
+        ArgumentError("$ᶠx_name must live on Spaces.face_space(axes($ρ_name))"),
+    )
+    unrolled_all(ρχ -> axes(ρχ) == cspace, ρχs) ||
+        throw(ArgumentError("Every tracer in ρχs must live on axes($ρ_name)"))
+    return cspace, fspace
+end
+
+# ----------------------------------------------------------------------------
+# Implicit vertical diffusion
+# ----------------------------------------------------------------------------
+
+# Extensive face conductance `G = J g³³ w` of the face weight `w`, equal to
+# `Geometry.Jcontravariant3(Geometry.Covariant3Vector(w), lg)`.
+@inline face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
+
+# Symmetric backward-Euler diffusion tridiagonal row from interior face
+# conductances `ᶠG` (0 on boundary faces), reading `ᶠG` once in shared memory.
+struct DiffusionMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
+    Δt::FT
+end
+
+Operators.return_space(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+    Operators.check_faces(ᶠG) && Operators.check_centers(ᶜρ, ᶜJ) && Fields.shared_space(ᶜJ)
+Operators.return_eltype(::DiffusionMatrixF2C{FT}, ᶠG, ᶜρ, ᶜJ) where {FT} =
+    MatrixFields.TridiagonalMatrixRow{
+        promote_type(FT, eltype(ᶠG), eltype(ᶜρ), eltype(ᶜJ)),
+    }
+Operators.stencil_interior_width(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+    ((-Operators.half, Operators.half), (0, 0), (0, 0))
+Operators.reads_without_branching(::DiffusionMatrixF2C) = true
+Operators.reads_neighbors(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
+    (Val(true), Val(false), Val(false))
+Base.@propagate_inbounds Operators.stencil_value(
+    op::DiffusionMatrixF2C,
+    space,
+    idx,
+    ᶠG,
+    ᶜρ,
+    ᶜJ,
+) = Operators.stencil_interior(op, space, idx, ᶠG, ᶜρ, ᶜJ)
+Base.@propagate_inbounds function Operators.stencil_interior(
+    op::DiffusionMatrixF2C,
+    space,
+    idx,
+    ᶠG,
+    ᶜρ,
+    ᶜJ,
+)
+    G_bot = Operators.column_value(ᶠG, space, idx - Operators.half)
+    G_top = Operators.column_value(ᶠG, space, idx + Operators.half)
+    ρ_k = Operators.column_value(ᶜρ, space, idx)
+    J_k = Operators.column_value(ᶜJ, space, idx)
+    Δt, G_bot, G_top, ρ_k, J_k = promote(op.Δt, G_bot, G_top, ρ_k, J_k)
+    sub = -Δt * G_bot
+    diag = muladd(J_k, ρ_k, Δt * (G_top + G_bot))
+    sup = -Δt * G_top
+    return MatrixFields.TridiagonalMatrixRow(sub, diag, sup)
+end
+
+# Split one per-tracer boundary-flux specification into `(field_arg, const_arg)`
+# so `foreach_column` slices 1-level `Fields.Field` arguments while scalar or
+# `nothing` constants travel in the callable struct.
+struct SplitFluxArg{FT} end
+@inline function (::SplitFluxArg{FT})(f::Fields.Field) where {FT}
+    DataLayouts.nlevels(Fields.field_values(f)) == 1 || throw(
+        ArgumentError(
+            "Boundary flux Field must have 1 vertical level, got \
+             $(DataLayouts.nlevels(Fields.field_values(f)))",
+        ),
+    )
+    return (f, nothing)
+end
+@inline (::SplitFluxArg{FT})(::Nothing) where {FT} = ((), zero(FT))
+@inline (::SplitFluxArg{FT})(x) where {FT} = ((), ConvertScalarToSpace{FT}()(x))
+
+# Kernel argument of one `face_flux` entry: the accumulator `Fields.Field`, or
+# `()` for `nothing`.
+struct FaceFluxArg{S}
+    fspace::S
+end
+@inline (::FaceFluxArg)(::Nothing) = ()
+@inline function (arg::FaceFluxArg)(ᶠacc::Fields.Field)
+    axes(ᶠacc) == arg.fspace || throw(
+        ArgumentError("face_flux Fields must live on Spaces.face_space(axes(ρ))"),
+    )
+    return ᶠacc
+end
+
+@inline _read_flux_scalar(field::Fields.Field, _) = @inbounds Fields.field_values(field)[]
+@inline _read_flux_scalar(::Tuple{}, val) = val
+
+# Add the realized extensive face flux `ᶠJF` to the accumulator of one tracer
+# (`()` for a tracer without one).
+@inline _add_face_flux!(::Tuple{}, ᶠJF) = nothing
+@inline function _add_face_flux!(ᶠacc, ᶠJF)
+    @. ᶠacc += ᶠJF
+    return nothing
+end
+
+# One step of iterative refinement of the realized face fluxes `ᶠJF` of the
+# increment `ᶜδχ`: the residual `-J ρ δχ - Δt δ(JF)` of the backward-Euler
+# system goes into `ᶜres`, the correction solve overwrites `ᶜδχ`, and `ᶠJF`
+# takes the correction's flux. The flux-form update multiplies pointwise errors
+# of `δχ` by the diffusion number `r = Δt G / (J ρ)`. PCR leaves errors of order
+# `r ε` in every row, so that without refinement the `Float32` error of `ρχ`
+# after one step grows as `r² ε` (7e-3 at `r = 10³`, 110 at `r = 10⁵`).
+# Refinement brings it to `5e-7` at `r = 10³` and `1e-5` at `r = 10⁴`, below
+# Thomas elimination without refinement (`r ε`).
+@inline function _refine_face_flux!(ᶠJF, ᶜres, ᶜδχ, ᶜA, ᶠG, ρ, ᶜJ, Δt)
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶠdiff = Operators.CenterDifferenceC2F()
+    @. ᶜres = -(ᶜJ * ρ) * ᶜδχ - Δt * ᶜdiff(ᶠJF)
+    MatrixFields.single_field_solve!(ᶜδχ, ᶜA, ᶜres)
+    @. ᶠJF -= ᶠG * ᶠdiff(ᶜδχ)
+    return nothing
+end
+
+@inline function _diffusion_solve_single!(
+    ρχ,
+    ᶜA,
+    ᶠG,
+    ρ,
+    ᶜJ,
+    ᶠlg_bot,
+    ᶠlg_top,
+    bot_field,
+    bot_const,
+    top_field,
+    top_const,
+    ᶠacc,
+    Δt,
+)
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶠdiff = Operators.CenterDifferenceC2F()
+
+    lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
+    lg_top = @inbounds Fields.field_values(ᶠlg_top)[]
+    jf_bot, jf_top = promote(
+        extensive_face_flux(_read_flux_scalar(bot_field, bot_const), lg_bot),
+        extensive_face_flux(_read_flux_scalar(top_field, top_const), lg_top),
+    )
+    ᶠset_bcs = Operators.SetBoundaryOperator(;
+        bottom = Operators.SetValue(jf_bot),
+        top = Operators.SetValue(jf_top),
+    )
+
+    ᶜχ = @. ρχ / ρ
+    ᶠJF0 = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ))
+    ᶜrhs = @. -Δt * ᶜdiff(ᶠJF0)
+    ᶜδχ = Operators.register_similar(ᶜrhs, eltype(ᶜrhs))
+    MatrixFields.single_field_solve!(ᶜδχ, ᶜA, ᶜrhs)
+    ᶠJF = @. ᶠJF0 - ᶠG * ᶠdiff(ᶜδχ)
+    # One step of iterative refinement (see `_refine_face_flux!`).
+    _refine_face_flux!(ᶠJF, ᶜrhs, ᶜδχ, ᶜA, ᶠG, ρ, ᶜJ, Δt)
+    @. ρχ -= (Δt / ᶜJ) * ᶜdiff(ᶠJF)
+    _add_face_flux!(ᶠacc, ᶠJF)
+    return nothing
+end
+
+@inline function _diffusion_solve_chunk!(
+    ρχs::Tuple{Vararg{Any, K}},
+    ᶜA,
+    ᶠG,
+    ρ,
+    ᶜJ,
+    ᶠlg_bot,
+    ᶠlg_top,
+    bot_fields::Tuple{Vararg{Any, K}},
+    bot_consts::Tuple{Vararg{Any, K}},
+    top_fields::Tuple{Vararg{Any, K}},
+    top_consts::Tuple{Vararg{Any, K}},
+    ᶠaccs::Tuple{Vararg{Any, K}},
+    Δt,
+) where {K}
+    if K == 1
+        return _diffusion_solve_single!(
+            ρχs[1],
+            ᶜA,
+            ᶠG,
+            ρ,
+            ᶜJ,
+            ᶠlg_bot,
+            ᶠlg_top,
+            bot_fields[1],
+            bot_consts[1],
+            top_fields[1],
+            top_consts[1],
+            ᶠaccs[1],
+            Δt,
+        )
+    end
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶠdiff = Operators.CenterDifferenceC2F()
+
+    lg_bot = @inbounds Fields.field_values(ᶠlg_bot)[]
+    lg_top = @inbounds Fields.field_values(ᶠlg_top)[]
+    jf_bot, jf_top = promote(
+        StaticArrays.SVector(
+            ntuple(
+                j -> extensive_face_flux(
+                    _read_flux_scalar(bot_fields[j], bot_consts[j]),
+                    lg_bot,
+                ),
+                Val(K),
+            ),
+        ),
+        StaticArrays.SVector(
+            ntuple(
+                j -> extensive_face_flux(
+                    _read_flux_scalar(top_fields[j], top_consts[j]),
+                    lg_top,
+                ),
+                Val(K),
+            ),
+        ),
+    )
+    ᶠset_bcs = Operators.SetBoundaryOperator(;
+        bottom = Operators.SetValue(jf_bot),
+        top = Operators.SetValue(jf_top),
+    )
+
+    ᶜρχ_vec = StaticArrays.SVector.(ρχs...)
+    ᶜχ_vec = @. ᶜρχ_vec / ρ
+    ᶠJF0_vec = @. ᶠset_bcs(-(ᶠG) * ᶠdiff(ᶜχ_vec))
+    ᶜrhs_vec = @. -Δt * ᶜdiff(ᶠJF0_vec)
+    ᶜδχ_vec = Operators.register_similar(ᶜrhs_vec, eltype(ᶜrhs_vec))
+    MatrixFields.single_field_solve!(ᶜδχ_vec, ᶜA, ᶜrhs_vec)
+    ᶠJF_vec = @. ᶠJF0_vec - ᶠG * ᶠdiff(ᶜδχ_vec)
+    _refine_face_flux!(ᶠJF_vec, ᶜrhs_vec, ᶜδχ_vec, ᶜA, ᶠG, ρ, ᶜJ, Δt)
+    ᶜΔρχ_vec = @. (Δt / ᶜJ) * ᶜdiff(ᶠJF_vec)
+    unrolled_foreach(StaticOneTo(K)) do i
+        @inline
+        @inbounds begin
+            ρχ = ρχs[i]
+            get_i = GetComp(i)
+            @. ρχ -= get_i(ᶜΔρχ_vec)
+            _add_face_flux!(ᶠaccs[i], Base.Broadcast.broadcasted(get_i, ᶠJF_vec))
+        end
+    end
+    return nothing
+end
+
+# Non-recursive split into at most two chunks (outer launches cap `N <= 8` and
+# `ChunkMax >= 4`), which avoids Julia's inference cycle limit on recursive
+# `Broadcast`.
+@inline function _diffusion_solve_chunks!(
+    ρχs::Tuple{Vararg{Any, N}},
+    ᶜA,
+    ᶠG,
+    ρ,
+    ᶜJ,
+    ᶠlg_bot,
+    ᶠlg_top,
+    bot_fields,
+    bot_consts,
+    top_fields,
+    top_consts,
+    ᶠaccs,
+    Δt,
+    ::Val{ChunkMax},
+) where {N, ChunkMax}
+    if N <= ChunkMax
+        _diffusion_solve_chunk!(
+            ρχs,
+            ᶜA,
+            ᶠG,
+            ρ,
+            ᶜJ,
+            ᶠlg_bot,
+            ᶠlg_top,
+            bot_fields,
+            bot_consts,
+            top_fields,
+            top_consts,
+            ᶠaccs,
+            Δt,
+        )
+    else
+        _diffusion_solve_chunk!(
+            ntuple(j -> ρχs[j], Val(ChunkMax)),
+            ᶜA,
+            ᶠG,
+            ρ,
+            ᶜJ,
+            ᶠlg_bot,
+            ᶠlg_top,
+            ntuple(j -> bot_fields[j], Val(ChunkMax)),
+            ntuple(j -> bot_consts[j], Val(ChunkMax)),
+            ntuple(j -> top_fields[j], Val(ChunkMax)),
+            ntuple(j -> top_consts[j], Val(ChunkMax)),
+            ntuple(j -> ᶠaccs[j], Val(ChunkMax)),
+            Δt,
+        )
+        R = N - ChunkMax
+        _diffusion_solve_chunk!(
+            ntuple(j -> ρχs[ChunkMax + j], Val(R)),
+            ᶜA,
+            ᶠG,
+            ρ,
+            ᶜJ,
+            ᶠlg_bot,
+            ᶠlg_top,
+            ntuple(j -> bot_fields[ChunkMax + j], Val(R)),
+            ntuple(j -> bot_consts[ChunkMax + j], Val(R)),
+            ntuple(j -> top_fields[ChunkMax + j], Val(R)),
+            ntuple(j -> top_consts[ChunkMax + j], Val(R)),
+            ntuple(j -> ᶠaccs[ChunkMax + j], Val(R)),
+            Δt,
+        )
+    end
+    return nothing
+end
+
+# Per-column `foreach_column` functor assembling `ᶠG` and `ᶜA` once and solving
+# up to 8 tracers in chunks.
+struct DiffusionColumnOp{FT, BF, TF}
+    Δt::FT
+    bottom_const::BF
+    top_const::TF
+end
+
+@inline function (op::DiffusionColumnOp{FT})(
+    ρχs,
+    ρ,
+    ᶜJ,
+    ᶠlg,
+    ᶠlg_bot,
+    ᶠlg_top,
+    ᶠw,
+    bot_fields,
+    top_fields,
+    ᶠaccs,
+) where {FT}
+    Δt = op.Δt
+    z = zero(FT)
+    ᶠset_zero = Operators.SetBoundaryOperator(;
+        bottom = Operators.SetValue(z),
+        top = Operators.SetValue(z),
+    )
+    diff_mat = DiffusionMatrixF2C(Δt)
+
+    ᶠG = @. ᶠset_zero(face_conductance(ᶠlg, ᶠw))
+    ᶜA = @. diff_mat(ᶠG, ρ, ᶜJ)
+
+    _diffusion_solve_chunks!(
+        ρχs,
+        ᶜA,
+        ᶠG,
+        ρ,
+        ᶜJ,
+        ᶠlg_bot,
+        ᶠlg_top,
+        bot_fields,
+        op.bottom_const,
+        top_fields,
+        op.top_const,
+        ᶠaccs,
+        Δt,
+        _batch_chunk_size(FT),
+    )
+    return nothing
+end
+
+function _launch_diffusion_batch!(
+    ρχs::Tuple{Vararg{Fields.Field, N}},
+    ρ::Fields.Field,
+    ᶜJ::Fields.Field,
+    ᶠlg::Fields.Field,
+    ᶠlg_bot::Fields.Field,
+    ᶠlg_top::Fields.Field,
+    ᶠw::Fields.Field,
+    bot_fields,
+    bot_consts,
+    top_fields,
+    top_consts,
+    ᶠaccs,
+    Δt_ft::FT,
+    mask,
+) where {N, FT}
+    # At most 8 tracers per `foreach_column` launch, so that
+    # `_diffusion_solve_chunks!` splits them into at most two `SVector` chunks
+    # (of 4 for `Float64`, one of 8 for `Float32`) without recursion.
+    if N <= 8
+        DataLayouts.foreach_column(
+            DiffusionColumnOp(Δt_ft, bot_consts, top_consts),
+            ρχs,
+            ρ,
+            ᶜJ,
+            ᶠlg,
+            ᶠlg_bot,
+            ᶠlg_top,
+            ᶠw,
+            bot_fields,
+            top_fields,
+            ᶠaccs;
+            mask = mask,
+        )
+    else
+        _launch_diffusion_batch!(
+            ntuple(i -> ρχs[i], Val(8)),
+            ρ,
+            ᶜJ,
+            ᶠlg,
+            ᶠlg_bot,
+            ᶠlg_top,
+            ᶠw,
+            ntuple(i -> bot_fields[i], Val(8)),
+            ntuple(i -> bot_consts[i], Val(8)),
+            ntuple(i -> top_fields[i], Val(8)),
+            ntuple(i -> top_consts[i], Val(8)),
+            ntuple(i -> ᶠaccs[i], Val(8)),
+            Δt_ft,
+            mask,
+        )
+        R = N - 8
+        _launch_diffusion_batch!(
+            ntuple(i -> ρχs[8 + i], Val(R)),
+            ρ,
+            ᶜJ,
+            ᶠlg,
+            ᶠlg_bot,
+            ᶠlg_top,
+            ᶠw,
+            ntuple(i -> bot_fields[8 + i], Val(R)),
+            ntuple(i -> bot_consts[8 + i], Val(R)),
+            ntuple(i -> top_fields[8 + i], Val(R)),
+            ntuple(i -> top_consts[8 + i], Val(R)),
+            ntuple(i -> ᶠaccs[8 + i], Val(R)),
+            Δt_ft,
+            mask,
+        )
+    end
+    return nothing
+end
+
+"""
+    implicit_vertical_diffusion!(
+        ρχs, ρ, ᶠw, Δt;
+        bottom_flux = nothing, top_flux = nothing, face_flux = nothing,
+    )
+
+Advance one cell-center conserved scalar `Fields.Field` or a `Tuple` of `Fields.Field`s
+`ρχs` in place over step `Δt` by conservative backward-Euler vertical diffusion. Returns
+`nothing`.
+
+# Arguments
+
+  - `ρχs`: a cell-center `Fields.Field` or `Tuple` of cell-center `Fields.Field`s on the
+    same space as `ρ`.
+  - `ρ`: cell-center density `Fields.Field` on a finite-difference or extruded space
+    (`ρ > 0`).
+  - `ᶠw`: cell-face diffusivity weight `Fields.Field` on `Spaces.face_space(axes(ρ))`
+    (for example, `ᶠinterp(ρ) * K_h`).
+  - `Δt`: time step size.
+
+# Keyword Arguments
+
+  - `bottom_flux`, `top_flux`: prescribed upward-positive Neumann boundary fluxes at the
+    bottom and top boundaries. Each may be `nothing` (zero flux), a scalar `Real` extensive
+    flux `JF`, a rank-1 `Geometry.AbstractTensor{1}` (such as `Geometry.Covariant3Vector`
+    or `Geometry.Contravariant3Vector`, converted via `Geometry.Jcontravariant3`), a
+    horizontal boundary `Fields.Field` (one vertical level matching the horizontal layout of
+    `ρ`), or—when `ρχs` is a `Tuple`—a matching-length `Tuple` mixing any of these per
+    tracer.
+  - `face_flux`: accumulators of the realized face fluxes. Each may be `nothing` (no
+    output) or a scalar `Fields.Field` on `Spaces.face_space(axes(ρ))`, to which the solve
+    adds the upward-positive extensive flux `JF` of the tracer on every face, including
+    the prescribed boundary fluxes. When `ρχs` is a `Tuple`, a single `Fields.Field`
+    receives the sum of the fluxes of all tracers, and a matching-length `Tuple` assigns
+    one entry per tracer; entries may repeat a `Fields.Field`, which then receives the
+    sum of the fluxes of its tracers. The caller zeroes an accumulator to obtain the
+    flux of one solve.
+
+# Extended help
+
+Executes inside `DataLayouts.foreach_column` with `mask = Spaces.get_mask(axes(ρ))` and
+batched `MatrixFields.single_field_solve!` (parallel cyclic reduction across levels on GPUs,
+Thomas elimination on CPUs) with zero heap allocations on CPUs.
+
+The solve is formulated in increment form `δχ = χ^{n + 1} - χ^n` of `χ^n = ρχ / ρ` and
+commits the state in exact flux-divergence form
+`ρχ[k] -= (Δt / J_k) * (JF_{k + 1} - JF_k)` with realized interior face fluxes
+`JF_f = -G_f (χ_f^{n + 1} - χ_{f - 1}^{n + 1})`, `G_f = J_f g^{33}_f w_f`, conserving the
+column integral `∑_k J_k (ρχ)_k` up to `Δt (JF_bot - JF_top)` and preserving constant
+specific scalars `χ` at arbitrary diffusion numbers.
+
+The flux-form update multiplies rounding errors of `δχ` by the diffusion number
+`r = Δt G / (J ρ)`, so one step of iterative refinement follows the solve: a second solve
+with the same matrix corrects `δχ` by the residual of the backward-Euler system. In
+`Float32`, the error of `ρχ` after one step then stays below `1e-6` up to `r ≈ 10³` on
+GPUs, where it is `7e-3` without refinement, and below `1e-6` up to `r ≈ 5 × 10⁴` on
+CPUs. Both solvers fail once `r` approaches `1 / eps(FT)`, where `J ρ` rounds out of the
+diagonal of the matrix.
+"""
+function implicit_vertical_diffusion!(
+    ρχ::Fields.Field,
+    ρ::Fields.Field,
+    ᶠw::Fields.Field,
+    Δt;
+    bottom_flux = nothing,
+    top_flux = nothing,
+    face_flux = nothing,
+)
+    return implicit_vertical_diffusion!(
+        (ρχ,),
+        ρ,
+        ᶠw,
+        Δt;
+        bottom_flux = (bottom_flux,),
+        top_flux = (top_flux,),
+        face_flux = (face_flux,),
+    )
+end
+
+function implicit_vertical_diffusion!(
+    ρχs::Tuple{Vararg{Fields.Field, N}},
+    ρ::Fields.Field,
+    ᶠw::Fields.Field,
+    Δt;
+    bottom_flux = nothing,
+    top_flux = nothing,
+    face_flux = nothing,
+) where {N}
+    N == 0 && return nothing
+    cspace, fspace = _column_solve_spaces(ρχs, ρ, ᶠw, "ρ", "ᶠw")
+    Δt_ft = ConvertScalarToSpace{Spaces.undertype(cspace)}()(Δt)
+    FT_work = typeof(Δt_ft)
+
+    bot_tuple = _per_tracer_tuple(bottom_flux, Val(N), "bottom_flux")
+    top_tuple = _per_tracer_tuple(top_flux, Val(N), "top_flux")
+    split_flux = SplitFluxArg{FT_work}()
+    bot_split = unrolled_map(split_flux, bot_tuple)
+    top_split = unrolled_map(split_flux, top_tuple)
+    bot_fields = unrolled_map(first, bot_split)
+    bot_consts = unrolled_map(last, bot_split)
+    top_fields = unrolled_map(first, top_split)
+    top_consts = unrolled_map(last, top_split)
+    ᶠaccs = unrolled_map(
+        FaceFluxArg(fspace),
+        _per_tracer_tuple(face_flux, Val(N), "face_flux"),
+    )
+
+    ᶜJ = Fields.local_geometry_field(cspace).J
+    ᶠlg = Fields.local_geometry_field(fspace)
+    ᶠlg_bot = Fields.level(ᶠlg, Operators.left_face_boundary_idx(fspace))
+    ᶠlg_top = Fields.level(ᶠlg, Operators.right_face_boundary_idx(fspace))
+
+    _launch_diffusion_batch!(
+        ρχs,
+        ρ,
+        ᶜJ,
+        ᶠlg,
+        ᶠlg_bot,
+        ᶠlg_top,
+        ᶠw,
+        bot_fields,
+        bot_consts,
+        top_fields,
+        top_consts,
+        ᶠaccs,
+        Δt_ft,
+        Spaces.get_mask(cspace),
+    )
+    return nothing
+end
+
+include("column_transport.jl")
+
+end # module

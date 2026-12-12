@@ -96,7 +96,8 @@ on the operator:
 | Operator                                                                                                                       | Boundary left without a condition                           |
 |:------------------------------------------------------------------------------------------------------------------------------ |:----------------------------------------------------------- |
 | `InterpolateC2F`, `GradientC2F`, `DivergenceC2F`, `CurlC2F`                                                                    | that boundary face is `NaN`                                 |
-| `InterpolateF2C`, `GradientF2C`, `DivergenceF2C`                                                                               | not needed; every center value is well defined              |
+| `InterpolateF2C`, `GradientF2C`, `DivergenceF2C`, `FaceDifferenceF2C`                                                          | not needed; every center value is well defined              |
+| `CenterDifferenceC2F`, `Upwind3rdOrderFaceIncrementC2F`                                                                        | that boundary face is `0`; they accept no condition         |
 | `UpwindBiasedProductC2F`, `Upwind3rdOrderBiasedProductC2F`, `LinVanLeerC2F`, `FCTBorisBook`, `FCTZalesak`, `TVDLimitedFluxC2F` | defaults to `Extrapolate()`, the only condition they accept |
 
 A center-to-face stencil needs a center value on either side of the face and
@@ -130,4 +131,21 @@ column_integral_definite!
 column_integral_indefinite!
 column_reduce!
 column_accumulate!
+```
+
+## Metric-free differences
+
+```@docs
+FaceDifferenceF2C
+CenterDifferenceC2F
+```
+
+## Stretched-grid upwind reconstruction and Zalesak ratio
+
+The stretched-grid third-order upwind reconstruction and the Zalesak ratio of
+the flux-corrected transport in `ColumnSolvers.implicit_vertical_transport!`.
+
+```@docs
+Upwind3rdOrderFaceIncrementC2F
+zalesak_ratio
 ```

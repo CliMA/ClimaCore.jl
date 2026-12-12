@@ -120,6 +120,7 @@ unit_tests = [
     UnitTest("FD ops - tensor"                          ,"Operators/finitedifference/unit_tensor.jl"; tier = :unit, subsystem = :operators, slow = true), # largest instrumented compile peak; the coverage job cannot afford it
     UnitTest("FD ops - boundary symmetry"               ,"Operators/finitedifference/unit_boundary_symmetry.jl"; tier = :unit, subsystem = :operators),
     UnitTest("FD ops - upwind schemes"                  ,"Operators/finitedifference/unit_upwind_schemes.jl"; tier = :unit, subsystem = :operators),
+    UnitTest("FD ops - FCT operators"                   ,"Operators/finitedifference/unit_fct_operators.jl"; tier = :unit, subsystem = :operators),
     UnitTest("FD ops - inference"                       ,"Operators/finitedifference/inference_finitedifference.jl"; meta = :cpu_only, tier = :inference, subsystem = :operators),
     UnitTest("FD ops - inference examples"              ,"Operators/finitedifference/inference_examples.jl"; tier = :inference, subsystem = :operators),
     UnitTest("FD ops - column conv"                     ,"Operators/finitedifference/conv_column.jl"; tier = :conv, subsystem = :operators),
@@ -153,6 +154,9 @@ unit_tests = [
     UnitTest("MatrixFields - indexing"                  ,"MatrixFields/unit_field_matrix_indexing.jl"; tier = :unit, subsystem = :matrixfields, slow = true), # +1.5 GiB instrumented peak on the coverage job
     UnitTest("MatrixFields - operator matrices"         ,"MatrixFields/unit_operator_matrices.jl"; tier = :unit, subsystem = :matrixfields, slow = true), # 4.3 min
     UnitTest("MatrixFields - mat mul recursion"         ,"MatrixFields/unit_matrix_multiplication_recursion.jl"; tier = :unit, subsystem = :matrixfields),
+    UnitTest("ColumnSolvers - implicit diffusion"       ,"ColumnSolvers/unit_column_diffusion.jl"; tier = :unit, subsystem = :matrixfields),
+    UnitTest("ColumnSolvers - implicit transport"       ,"ColumnSolvers/unit_column_transport.jl"; tier = :unit, subsystem = :matrixfields),
+    UnitTest("ColumnSolvers - zero-allocation solves"   ,"ColumnSolvers/allocs_column_solvers.jl"; meta = :cpu_only, tier = :allocs, subsystem = :matrixfields),
 
     # Hypsography
     UnitTest("Hypsography - 2d"                         ,"Hypsography/unit_hypsography_2d.jl"; tier = :unit, subsystem = :hypsography),
