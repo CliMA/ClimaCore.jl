@@ -7,7 +7,7 @@ import Random: MersenneTwister
 import ClimaComms
 import ClimaCore
 import ClimaCore:
-    Domains, Fields, Geometry, Meshes, Quadratures, Spaces, Topologies
+    DataLayouts, Domains, Fields, Geometry, Meshes, Quadratures, Spaces, Topologies
 @isdefined(TU) || include(
     joinpath(pkgdir(ClimaCore), "test", "TestUtilities", "TestUtilities.jl"),
 );
@@ -60,53 +60,58 @@ function host_dss_buffer(buffer::Topologies.DSSBuffer)
     to_host(x) = Adapt.adapt(Array, x)
     return Topologies.DSSBuffer{eltype(buffer)}(
         buffer.graph_context,
-        to_host(buffer.perimeter_data),
+        to_host(buffer.ghost_data),
         to_host(buffer.send_data),
         to_host(buffer.recv_data),
-        to_host(buffer.send_buf_idx),
-        to_host(buffer.recv_buf_idx),
+        to_host(buffer.send_nodes),
+        buffer.recv_nodes,
         to_host(buffer.buf_offset),
-        to_host(buffer.recv_target_idx),
-        to_host(buffer.recv_target_offset),
-        to_host(buffer.recv_target_rows),
-        to_host(buffer.internal_elems),
-        to_host(buffer.perimeter_elems),
+        to_host(buffer.recv_node_offset),
+        to_host(buffer.recv_node_rows),
+        to_host(buffer.ghost_vertex_nodes),
+        to_host(buffer.ghost_face_nodes),
     )
 end
 
-# The receive groups cover every receive row once, group the rows by their
-# perimeter node, and list them in ascending order.
-function test_recv_targets(buffer::Topologies.DSSBuffer)
-    recv_buf_idx = Array(buffer.recv_buf_idx)
-    targets = Array(buffer.recv_target_idx)
-    offsets = Array(buffer.recv_target_offset)
-    rows = Array(buffer.recv_target_rows)
-    @test sort(rows) == 1:size(recv_buf_idx, 1)
-    @test length(offsets) == size(targets, 1) + 1
+# The ghost data has one element per ghost node. The receive groups cover every
+# receive row once, group the rows by their ghost node, and list them in ascending
+# order. The send rows, ghost vertices, and ghost face nodes refer to ghost nodes,
+# and every ghost node receives values.
+function test_ghost_nodes(buffer::Topologies.DSSBuffer)
+    recv_nodes = buffer.recv_nodes
+    offsets = Array(buffer.recv_node_offset)
+    rows = Array(buffer.recv_node_rows)
+    nnodes = length(offsets) - 1
+    @test DataLayouts.nelems(buffer.ghost_data) == nnodes
+    @test sort(rows) == 1:length(recv_nodes)
     @test first(offsets) == 1 && last(offsets) == length(rows) + 1
-    @test allunique(eachrow(targets))
-    for t in axes(targets, 1)
-        group = rows[offsets[t]:(offsets[t + 1] - 1)]
+    for node in 1:nnodes
+        group = rows[offsets[node]:(offsets[node + 1] - 1)]
         @test !isempty(group) && issorted(group)
-        @test all(r -> recv_buf_idx[r, :] == targets[t, :], group)
+        @test all(r -> recv_nodes[r] == node, group)
     end
+    face_nodes = Array(buffer.ghost_face_nodes)
+    @test all(in(1:nnodes), Array(buffer.send_nodes))
+    @test all(in(1:nnodes), Array(buffer.ghost_vertex_nodes))
+    @test allunique(face_nodes[:, 1]) && all(>(4), face_nodes[:, 3])
+    @test issubset(setdiff(1:nnodes, face_nodes[:, 1]), Array(buffer.ghost_vertex_nodes))
 end
 
 # The device reduction gives the result of the CPU loop bitwise, and repeated runs
 # give the same result.
 function test_recv_reduction(buffer::Topologies.DSSBuffer, device)
-    isempty(buffer.recv_buf_idx) && return nothing
+    isempty(buffer.recv_nodes) && return nothing
     rng = MersenneTwister(1)
-    perimeter_array = parent(buffer.perimeter_data)
-    initial = rand(rng, eltype(perimeter_array), size(perimeter_array))
+    ghost_array = parent(buffer.ghost_data)
+    initial = rand(rng, eltype(ghost_array), size(ghost_array))
     copyto!(buffer.recv_data, rand(rng, eltype(buffer.recv_data), length(buffer.recv_data)))
     reference = host_dss_buffer(buffer)
-    copyto!(parent(reference.perimeter_data), initial)
+    copyto!(parent(reference.ghost_data), initial)
     Topologies.load_from_recv_buffer!(ClimaComms.CPUSingleThreaded(), reference)
     for _ in 1:3
-        copyto!(perimeter_array, initial)
+        copyto!(ghost_array, initial)
         Topologies.load_from_recv_buffer!(device, buffer)
-        @test Array(perimeter_array) == parent(reference.perimeter_data)
+        @test Array(ghost_array) == parent(reference.ghost_data)
     end
 end
 
@@ -164,12 +169,19 @@ function test_multi_field_dss(context)
         @test_throws ArgumentError Spaces.weighted_dss!((c, f) => buffer)
         # Each field must match the element type of its buffer.
         @test_throws ArgumentError Spaces.weighted_dss!((f, c, s) => buffer)
+        c, f, s = fields()
         if context isa ClimaComms.MPICommsContext
             # Buffers that share one exchange cannot be started separately.
             @test_throws ArgumentError Spaces.weighted_dss!(
                 c => buffer.buffers[1],
                 f => buffer.buffers[2],
             )
+            # Without a buffer, the nodes shared with other processes would be skipped.
+            @test_throws ArgumentError Spaces.weighted_dss!(s, nothing)
+        else
+            # A single process needs no buffer.
+            Spaces.weighted_dss!(s, nothing)
+            @test host(s) == reference[3]
         end
     end
 
@@ -208,7 +220,7 @@ function test_multi_field_dss(context)
         c, f, s = fields()
         buffer = Spaces.create_dss_buffer(c, f, s)
         for b in buffer.buffers
-            test_recv_targets(b)
+            test_ghost_nodes(b)
             test_recv_reduction(b, device)
         end
     end

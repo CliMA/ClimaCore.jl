@@ -33,9 +33,9 @@ level(
 
 topology(levelgrid::LevelGrid) = topology(levelgrid.full_grid)
 
-# A level of a discontinuous grid is discontinuous: without this the fallback
-# reports `CG()`, and `Spaces.weighted_dss!` on a level field then builds a
-# buffer and passes the grid's `nothing` DSS weights to `dss_transform!`.
+# A level of a discontinuous grid is discontinuous. Without this method, the fallback
+# reports `CG()`. `Spaces.weighted_dss!` on a level field would then build a buffer. It
+# would also pass the `nothing` DSS weights of the grid to the DSS transforms.
 discretization(levelgrid::LevelGrid) = discretization(levelgrid.full_grid)
 
 ClimaComms.context(levelgrid::LevelGrid) = ClimaComms.context(levelgrid.full_grid)

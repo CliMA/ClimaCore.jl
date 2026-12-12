@@ -66,8 +66,6 @@ Specific to this process:
   - `ghost_neighbor_elem_offset`: Index into `ghost_neighbor_elem` of the first
     neighbor of each element.
   - `boundaries`: `NamedTuple` of vectors of `(lidx, face)` pairs for each boundary.
-  - `internal_elems`: Local elements (`lidx`) that touch no ghost element.
-  - `perimeter_elems`: Local elements (`lidx`) on the process boundary.
   - `nglobalvertices`: Total number of unique vertices.
   - `nglobalfaces`: Total number of unique non-boundary faces.
   - `ghost_vertex_gcidx`: Global connection index of each unique ghost vertex.
@@ -131,8 +129,6 @@ mutable struct Topology2D{
     ghost_neighbor_elem_offset::Vector{Int}
 
     boundaries::BF
-    internal_elems::Vector{Int}
-    perimeter_elems::Vector{Int}
     nglobalvertices::Int
     nglobalfaces::Int
     ghost_vertex_gcidx::Vector{Int}
@@ -169,8 +165,6 @@ function Adapt.adapt_structure(to, topo::Topology2D)
         topo.ghost_neighbor_elem,
         topo.ghost_neighbor_elem_offset,
         Adapt.adapt(to, topo.boundaries),
-        topo.internal_elems,
-        topo.perimeter_elems,
         topo.nglobalvertices,
         topo.nglobalfaces,
         topo.ghost_vertex_gcidx,
@@ -515,7 +509,6 @@ function _Topology2D(
     ghost_vertex_comm_idx_offset = ones(Int, length(ghost_vertex_offset))
     ghost_vertex_gcidx = zeros(Int, length(ghost_vertex_offset) - 1)
     repr_ghost_vertex = Tuple{Int, Int}[] # representative local ghost vertex (idx, vert) for each unique ghost vertex
-    perimeter_elems = Int[]
     for (i, vertex) in
         enumerate(VertexIterator(ghost_vertices, ghost_vertex_offset))
         procs = Int[]
@@ -528,7 +521,6 @@ function _Topology2D(
                     push!(repr_ghost_vertex, (idx, lvert))
                     repr_assigned = true
                 end
-                push!(perimeter_elems, idx) # mark perimeter elements
             end
             if ghost_vertex_gcidx[i] == 0
                 ghost_vertex_gcidx[i] =
@@ -545,8 +537,6 @@ function _Topology2D(
             comm_vertex_lengths[loc] += 1
         end
     end
-    unique!(perimeter_elems)
-    internal_elems = setdiff(1:length(local_elem_gidx), perimeter_elems)
     # 7).
     comm_face_lengths = zeros(Int, length(send_elem_pids))
     ghost_face_neighbor_loc = Vector{Int}(undef, length(ghost_faces))
@@ -582,8 +572,6 @@ function _Topology2D(
         ghost_neighbor_elem,
         ghost_neighbor_elem_offset,
         boundaries,
-        internal_elems,
-        perimeter_elems,
         nglobalvertices,
         nglobalfaces,
         ghost_vertex_gcidx,
@@ -698,9 +686,9 @@ function compute_ghost_send_recv_idx(topology::Topology2D, Nq)
         # send loop above), so buffer slot j holds the neighbour's j-th node.
         # `reversed` is the relative orientation of the two sides of the face,
         # so it maps the neighbour's j-th node onto ours -- the same pairing
-        # `dss_local!` applies to interior faces. Every mesh currently returns
-        # `reversed = true`; reading the flag keeps the two paths consistent
-        # rather than relying on that.
+        # `dss_local_in_place!` applies to interior faces. Every mesh currently returns
+        # `reversed = true`. Reading the flag keeps the two paths consistent without relying
+        # on that.
         prange = perimeter_face_indices(face, nfacedof, reversed)
         ghost_face_send_idx[i] =
             offset + findfirst(send_data[offset:end] .== gidx) - 1

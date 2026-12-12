@@ -102,6 +102,32 @@ end
     end
 end
 
+@testset "DSS of Tuples of scalars without the local geometry" begin
+    FT = Float64
+    @test !Spaces.uses_local_geometry(FT)
+    @test !Spaces.uses_local_geometry(NamedTuple{(:a, :b), Tuple{FT, Tuple{FT, FT}}})
+    @test Spaces.uses_local_geometry(Geometry.Covariant12Vector{FT})
+    @test Spaces.uses_local_geometry(
+        NamedTuple{(:ρ, :uₕ), Tuple{FT, Geometry.Covariant12Vector{FT}}},
+    )
+    # The weighted DSS, which reads no local geometry, gives the result of the DSS with
+    # the local geometry.
+    device = ClimaComms.device()
+    (; space) = get_space_and_buffers3(FT; context = ClimaComms.context(device))
+    tracers = Fields.Field(NamedTuple{(:a, :b), Tuple{FT, FT}}, space)
+    copyto!(parent(tracers), rand(MersenneTwister(1), FT, size(parent(tracers))))
+    with_geometry = copy(tracers)
+    Spaces.weighted_dss!(tracers)
+    Topologies.dss_local_in_place!(
+        device,
+        Base.broadcastable(Fields.field_values(with_geometry)),
+        Spaces.topology(Spaces.horizontal_space(space)),
+        Spaces.local_geometry_data(space),
+        Spaces.dss_weights(space),
+    )
+    @test Array(parent(tracers)) == Array(parent(with_geometry))
+end
+
 @testset "DSS of Tensors on Cubed Sphere" begin
     FT = Float64
     device = ClimaComms.device()
