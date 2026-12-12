@@ -251,6 +251,79 @@ function ColumnFaceFiniteDifferenceSpace(
     return Spaces.FaceFiniteDifferenceSpace(cspace)
 end
 
+#= (center and face spaces of a single column over `[0, z_max]`, uniform or,
+    with a scale height `h_scale`, exponentially stretched) =#
+function ColumnFiniteDifferenceSpaces(
+    ::Type{FT};
+    zelem = 20,
+    z_max = 2e4,
+    h_scale = nothing,
+    context = ClimaComms.SingletonCommsContext(),
+) where {FT}
+    domain = Domains.IntervalDomain(
+        Geometry.ZPoint{FT}(0),
+        Geometry.ZPoint{FT}(z_max);
+        boundary_names = (:bottom, :top),
+    )
+    stretching =
+        isnothing(h_scale) ? Meshes.Uniform() : Meshes.ExponentialStretching(FT(h_scale))
+    mesh = Meshes.IntervalMesh(domain, stretching; nelems = zelem)
+    topology = Topologies.IntervalTopology(
+        ClimaComms.SingletonCommsContext(ClimaComms.device(context)),
+        mesh,
+    )
+    cspace = Spaces.CenterFiniteDifferenceSpace(topology)
+    return cspace, Spaces.FaceFiniteDifferenceSpace(cspace)
+end
+
+#= (center, face, and horizontal spaces of a cubed sphere of Earth's radius with
+    a 30 km deep, exponentially stretched, terrain-following vertical grid over
+    a Gaussian mountain of height `z_sfc_max`) =#
+function StretchedTerrainSphereSpaces(
+    ::Type{FT};
+    context = ClimaComms.SingletonCommsContext(),
+    helem = 2,
+    zelem = 12,
+    z_sfc_max = 2000,
+    enable_mask = false,
+) where {FT}
+    hdomain = Domains.SphereDomain(FT(6.371e6))
+    hmesh = Meshes.EquiangularCubedSphere(hdomain, helem)
+    htopology = Topologies.Topology2D(context, hmesh)
+    hspace = Spaces.SpectralElementSpace2D(htopology, Quadratures.GLL{3}(); enable_mask)
+    vdomain = Domains.IntervalDomain(
+        Geometry.ZPoint{FT}(0),
+        Geometry.ZPoint{FT}(3e4);
+        boundary_names = (:bottom, :top),
+    )
+    vmesh =
+        Meshes.IntervalMesh(
+            vdomain,
+            Meshes.ExponentialStretching(FT(7.5e3));
+            nelems = zelem,
+        )
+    vtopology = Topologies.IntervalTopology(
+        ClimaComms.SingletonCommsContext(ClimaComms.device(context)),
+        vmesh,
+    )
+    z_sfc = map(Fields.coordinate_field(hspace)) do coord
+        T = typeof(coord.lat)
+        Geometry.ZPoint(
+            T(z_sfc_max) * exp(-((coord.lat / T(25))^2 + (coord.long / T(40))^2)),
+        )
+    end
+    grid = ClimaCore.Grids.ExtrudedFiniteDifferenceGrid(
+        Spaces.grid(hspace),
+        ClimaCore.Grids.FiniteDifferenceGrid(vtopology),
+        Hypsography.LinearAdaption(z_sfc),
+    )
+    return (
+        Spaces.CenterExtrudedFiniteDifferenceSpace(grid),
+        Spaces.FaceExtrudedFiniteDifferenceSpace(grid),
+        hspace,
+    )
+end
+
 function SphereSpectralElementSpace(
     ::Type{FT};
     context = ClimaComms.SingletonCommsContext(),

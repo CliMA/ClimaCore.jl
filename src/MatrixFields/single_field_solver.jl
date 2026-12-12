@@ -93,7 +93,7 @@ exchanged_rows_bytes(scope, x, row_bytes) =
 # they also fit. Every solve is passed the buffers that it keeps in shared memory, or :copies
 # when the thread of each column first copies the bands of A and the values of b into its
 # own memory (see DataLayouts.copies_column_values).
-function column_solve_function(f::F, args) where {F}
+@inline function column_solve_function(f::F, args) where {F}
     scope = DataLayouts.DataScope(args[1])
     parallel =
         unrolled_any(use_parallel_solver, band_matrices(args)) ||
@@ -141,9 +141,9 @@ pointwise_solution(A::ScalingFieldMatrixEntry, b) =
 pointwise_solution(A, b) = @. lazy(inv(getindex(A, 0)) * b)
 
 # A and b can be lazy, and temporaries come from the pool (see run_field_matrix_solver!).
-@noconsts single_field_solve!(x, A::ScalingFieldMatrixEntry, b, _ = nothing) =
+@inline @noconsts single_field_solve!(x, A::ScalingFieldMatrixEntry, b, _ = nothing) =
     Base.materialize!(x, pointwise_solution(A, b))
-@noconsts single_field_solve!(x, A, b, pool = nothing) =
+@inline @noconsts single_field_solve!(x, A, b, pool = nothing) =
     if eltype(A) <: DiagonalMatrixRow
         Base.materialize!(x, pointwise_solution(A, b))
     else

@@ -2,7 +2,7 @@ using Test
 import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaCore
-import ClimaCore: Fields, Spaces, Operators, Geometry
+import ClimaCore: DataLayouts, Fields, Spaces, Operators, Geometry
 
 @isdefined(TU) || include(
     joinpath(pkgdir(ClimaCore), "test", "TestUtilities", "TestUtilities.jl"),
@@ -28,6 +28,39 @@ setvalue_chain3!(dest, f, gradc2f, divf2c) =
     (@. dest = divf2c(gradc2f(divf2c(gradc2f(divf2c(gradc2f(f)))))); nothing)
 setvalue_upwind!(dest, w, f, upwindc2f, interpc2f, interpf2c, divf2c) =
     (@. dest = divf2c(upwindc2f(interpc2f(interpf2c(w)), interpf2c(interpc2f(f)))); nothing)
+
+function fct_fused_step!(
+    ᶜρχ_out,
+    ᶜχL,
+    ᶜχ0,
+    ᶜρ_new,
+    ᶜJ,
+    ᶠJF,
+    ᶠdt_JF_wC,
+    ᶠc_face,
+    ::Val{NN},
+) where {NN}
+    DataLayouts.foreach_column(
+        ᶜρχ_out,
+        ᶜχL,
+        ᶜχ0,
+        ᶜρ_new,
+        ᶜJ,
+        ᶠJF,
+        ᶠdt_JF_wC,
+        ᶠc_face;
+        mask = Spaces.get_mask(axes(ᶜχL)),
+    ) do ᶜρχ_out, ᶜχL, ᶜχ0, ᶜρ_new, ᶜJ, ᶠJF, ᶠdt_JF_wC, ᶠc_face
+        ᶠupw3 = Operators.Upwind3rdOrderFaceIncrementC2F()
+        ᶜfct_ratios = Operators.FCTCellRatios{NN}()
+        ᶜfct_update = Operators.FCTAntidiffusiveUpdate()
+        ᶜmass = @. ᶜJ * ᶜρ_new
+        ᶠA = @. ᶠdt_JF_wC * ᶠupw3(ᶠJF, ᶜχL, ᶜJ)
+        ᶜR = @. ᶜfct_ratios(ᶜχL, ᶜχ0, ᶜmass, ᶠA, ᶠc_face)
+        @. ᶜρχ_out = ᶜfct_update(ᶜρ_new, ᶜχL, ᶜJ, ᶠA, ᶜR)
+        return nothing
+    end
+end
 
 @testset "FD stencil broadcasts do not allocate" begin
     TU.@test_precisions FT begin
@@ -90,5 +123,29 @@ setvalue_upwind!(dest, w, f, upwindc2f, interpc2f, interpf2c, divf2c) =
                 divf2c,
             )
         end
+
+        ᶜz_h = Fields.coordinate_field(hcspace).z
+        ᶠz_h = Fields.coordinate_field(Spaces.face_space(hcspace)).z
+        ᶜχL_h = @. max(zero(FT), sin(ᶜz_h / FT(1500)))
+        ᶜχ0_h = @. max(zero(FT), cos(ᶜz_h / FT(1700)))
+        ᶠset_zero = Operators.SetBoundaryOperator(;
+            bottom = Operators.SetValue(zero(FT)),
+            top = Operators.SetValue(zero(FT)),
+        )
+        ᶠJF_h = @. ᶠset_zero(FT(0.4) * sin(ᶠz_h / FT(2000)))
+        ᶠc_face_h = @. abs(ᶠJF_h) * FT(2)
+        ᶠdt_JF_wC_h =
+            @. FT(10) * ᶠJF_h * ifelse(ᶠc_face_h > one(FT), inv(ᶠc_face_h), one(FT))
+        TU.@test_zero_allocations fct_fused_step!(
+            hdest,
+            ᶜχL_h,
+            ᶜχ0_h,
+            ρ,
+            J,
+            ᶠJF_h,
+            ᶠdt_JF_wC_h,
+            ᶠc_face_h,
+            Val(true),
+        )
     end
 end
