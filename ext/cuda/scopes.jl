@@ -126,7 +126,15 @@ Subtypes:
 """
 abstract type ThisCooperativeGroup <: DataLayouts.DataScope end
 
+# O(1) subscope checks short-circuit the recursive `partition` chain so that
+# `is_subscope` constant-folds on host kernel launches and device code. A
+# `ThisSubBlock{M}` is a subscope of `ThisSubBlock{N}` whenever `M` evenly
+# divides `N` (`iszero(N % M)`), which agrees with `DataLayouts.partition` on
+# the documented domain (see `test/DataLayouts/gpu_cuda_threadblocks.jl`).
+@inline DataLayouts.is_subscope(::ThisKernel, ::ThisKernel) = true
 @inline DataLayouts.is_subscope(::ThisCooperativeGroup, ::ThisKernel) = true
+@inline DataLayouts.is_subscope(::DataLayouts.ThisThread, ::ThisKernel) = true
+@inline DataLayouts.is_subscope(::DataLayouts.DataScope, ::ThisKernel) = false
 
 """
     ThisBlock()
@@ -168,14 +176,20 @@ slice loop that assigns a slice to the sub-block (see [`ThisHost`](@ref)) and is
 (see `thread_rank` below).
 """
 struct ThisSubBlock{N, B, R} <: ThisCooperativeGroup end
-ThisSubBlock{N, B}() where {N, B} = ThisSubBlock{N, B, false}()
-ThisSubBlock{N}() where {N} = ThisSubBlock{N, shmem_level_bytes(Val(:medium), Val(N))}()
+@inline ThisSubBlock{N, B}() where {N, B} = ThisSubBlock{N, B, false}()
+@inline ThisSubBlock{N}() where {N} =
+    ThisSubBlock{N, shmem_level_bytes(Val(:medium), Val(N))}()
 
-@inline DataLayouts.is_subscope(::ThisSubBlock, ::ThisBlock) = true
+@inline DataLayouts.is_subscope(::ThisCooperativeGroup, ::ThisBlock) = true
+@inline DataLayouts.is_subscope(::DataLayouts.ThisThread, ::ThisBlock) = true
+@inline DataLayouts.is_subscope(::DataLayouts.DataScope, ::ThisBlock) = false
+
+@inline DataLayouts.is_subscope(::DataLayouts.ThisThread, ::ThisSubBlock) = true
 @inline DataLayouts.is_subscope(
-    subscope::ThisSubBlock{M},
-    scope::ThisSubBlock{N},
-) where {M, N} = M == N || DataLayouts.is_subscope(subscope, DataLayouts.partition(scope))
+    ::ThisSubBlock{M},
+    ::ThisSubBlock{N},
+) where {M, N} = iszero(N % M)
+@inline DataLayouts.is_subscope(::DataLayouts.DataScope, ::ThisSubBlock) = false
 
 """
     ThisWarp()
@@ -232,8 +246,13 @@ register_cap(::Val{R}, _) where {R} =
 end
 DataLayouts.with_register_cap(::ThisSubBlock{N, B}, ::Val{R}) where {N, B, R} =
     ThisSubBlock{N, B, R isa Integer}()
-@inline DataLayouts.synchronize(::ThisSubBlock{N}) where {N} =
-    N > THREADS_PER_WARP ? DataLayouts.synchronize(ThisBlock()) : CUDA.sync_warp()
+# Synchronize only the calling thread's active sub-warp lanes when `N <= THREADS_PER_WARP`,
+# matching CUDA's `__syncwarp(mask)` contract that every non-exited lane named in `mask`
+# execute the same barrier. Sibling sub-warps sharing a warp thus remain independent under
+# partial warps and divergent barrier counts.
+@inline DataLayouts.synchronize(scope::ThisSubBlock{N}) where {N} =
+    N > THREADS_PER_WARP ? DataLayouts.synchronize(ThisBlock()) :
+    CUDA.sync_warp(subwarp_lanes(scope))
 
 # Largest block that a slice loop assigning every slice to this subscope may be launched
 # with; the launch keeps every block to whole sub-blocks (see the granularity of
@@ -379,6 +398,16 @@ DataLayouts.copies_column_values(::ThisHost) = true
     max_active_threads = DataLayouts.num_threads(scope)
     block_offset = (DataLayouts.subscope_rank(scope, ThisBlock()) - 1) * max_active_threads
     return clamp(DataLayouts.num_threads(ThisBlock()) - block_offset, 0, max_active_threads)
+end
+
+# Mask of the active lanes in the calling thread's sub-warp. Requires
+# `N <= THREADS_PER_WARP` and `ispow2(N)` (callers guard `N > THREADS_PER_WARP`).
+@inline function subwarp_lanes(::ThisSubBlock{N}) where {N}
+    lane_index = DataLayouts.thread_rank(ThisWarp()) - one(UInt32)
+    lanes =
+        N == THREADS_PER_WARP ? CUDA.FULL_MASK :
+        ((one(UInt32) << N) - one(UInt32)) << (lane_index & ~UInt32(N - 1))
+    return lanes & (CUDA.FULL_MASK >> (THREADS_PER_WARP - num_active_threads(ThisWarp())))
 end
 
 Adapt.@adapt_structure DataLayouts.StridedCartesianIndices

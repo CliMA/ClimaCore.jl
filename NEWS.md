@@ -4,6 +4,18 @@ ClimaCore.jl Release Notes
 main
 -------
 
+v1.2.1
+-------
+
+- ![][badge-🚀performance] Make CUDA `DataLayouts.is_subscope` O(1) and mark
+  `ThisSubBlock` constructors `@inline`, removing recursive `is_subscope` and
+  constructor dispatch from host kernel launches on multi-field
+  `foreach_column` loops.
+- ![][badge-🐛bugfix] Mask `DataLayouts.synchronize(::ThisSubBlock{N})` to the
+  calling thread's active sub-warp lanes (`subwarp_lanes`) for `N <= 32`,
+  satisfying CUDA's `__syncwarp(mask)` contract under partial warps and
+  divergent sibling sub-warps.
+
 v1.2.0
 -------
 
