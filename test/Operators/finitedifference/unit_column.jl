@@ -5,6 +5,8 @@ using ClimaComms
 ClimaComms.@import_required_backends
 import ClimaCore: slab, Domains, Meshes, Topologies, Spaces, Fields, Operators
 import ClimaCore.Domains: Geometry
+import ClimaCore.Operators: Stencil, SetValue, Extrapolate
+import ClimaCore.Utilities: half, PlusHalf
 @isdefined(TU) || include(
     joinpath(pkgdir(ClimaCore), "test", "TestUtilities", "TestUtilities.jl"),
 );
@@ -125,15 +127,7 @@ end
 
         ∇ᶠ = Operators.GradientC2F()
         ∂cos = Geometry.WVector.(∇ᶠ.(cosz_c))
-        @test ∂cos ≈ Geometry.WVector.(.-sinz_f) atol = 1e-1
-
-        ∇ᶠ = Operators.GradientC2F()
-        ∂cos = Geometry.WVector.(∇ᶠ.(cosz_c))
         @test ∂cos ≈ Geometry.WVector.(.-sinz_f) atol = 1e-2
-
-        # Test that broadcasting into incorrect field space throws an error
-        empty_centers = zeros(FT, center_space)
-        @test_throws Exception empty_centers .= ∇ᶠ.(cos.(centers))
     end
 end
 
@@ -606,7 +600,6 @@ end
         zero_curl = Operators.SetCurl(Geometry.Contravariant12Vector(FT(0), FT(0)))
         curl = Operators.CurlC2F(; bottom = zero_curl, top = zero_curl)
         lazy_curl = Base.Broadcast.broadcasted(curl, uᶜ)
-        @test Operators.return_eltype(curl, uᶜ) == Geometry.Contravariant12Vector{FT}
         @test eltype(lazy_curl) == Geometry.Contravariant12Vector{FT}
         @test eltype(Base.materialize(lazy_curl)) == Geometry.Contravariant12Vector{FT}
         # Horizontal curls keep the full vector type
@@ -615,13 +608,14 @@ end
     end
 
     @testset "UpwindBiasedProductC2F with a prescribed boundary value" begin
+        upwind_biased_product(v, a⁻, a⁺) = ((v + abs(v)) * a⁻ + (v - abs(v)) * a⁺) / 2
         # U(v,x)[1/2] uses x₀ on the outside of the boundary
         ref = [
             i == 1 ?
-            Operators.upwind_biased_product(w³ᶠ[1], θ₀, tᶜ[1]) :
+            upwind_biased_product(w³ᶠ[1], θ₀, tᶜ[1]) :
             i == n + 1 ?
-            Operators.upwind_biased_product(w³ᶠ[n + 1], tᶜ[n], θ₀) :
-            Operators.upwind_biased_product(w³ᶠ[i], tᶜ[i - 1], tᶜ[i])
+            upwind_biased_product(w³ᶠ[n + 1], tᶜ[n], θ₀) :
+            upwind_biased_product(w³ᶠ[i], tᶜ[i - 1], tᶜ[i])
             for i in 1:(n + 1)
         ]
         v_bot = w³ᶠ[1]
@@ -629,12 +623,12 @@ end
         set_bcs = Operators.SetBoundaryOperator(
             bottom = Operators.SetValue(
                 Geometry.Contravariant3Vector(
-                    Operators.upwind_biased_product(v_bot, θ₀, tᶜ[1]),
+                    upwind_biased_product(v_bot, θ₀, tᶜ[1]),
                 ),
             ),
             top = Operators.SetValue(
                 Geometry.Contravariant3Vector(
-                    Operators.upwind_biased_product(v_top, tᶜ[n], θ₀),
+                    upwind_biased_product(v_top, tᶜ[n], θ₀),
                 ),
             ),
         )
@@ -666,7 +660,7 @@ end
         # any Extrapolate (the default) at the other boundary uses the closest
         # center value on the outside
         bottom_op = Operators.UpwindBiasedProductC2F(bottom = Operators.SetValue(θ₀))
-        extrapolated = Operators.upwind_biased_product(w³ᶠ[n + 1], tᶜ[n], tᶜ[n])
+        extrapolated = upwind_biased_product(w³ᶠ[n + 1], tᶜ[n], tᶜ[n])
         @test cpu_parent(bottom_op.(wᶠ, θᶜ))[:] ≈ [ref[1:n]..., extrapolated]
         bottom_op2 = Operators.UpwindBiasedProductC2F(
             bottom = Operators.SetValue(θ₀),
@@ -994,6 +988,80 @@ end
     end
 end
 
+@testset "Stencil paddings" begin
+    @test_throws ArgumentError Stencil{-half, 1}()
+    @test_throws ArgumentError Stencil{1, -1}()
+    @test_throws ArgumentError Stencil{0, 1}(SetValue(1.0))
+    @test_throws AssertionError Stencil{0, 1}(; bottom = Operators.SetGradient(1.0))
+    column_spaces(zelem, periodic = false) =
+        TU.ColumnFiniteDifferenceSpaces(Float64; zelem, z_max = 1, periodic)
+    rows(field) = reshape(Array(parent(field)), size(parent(field), 1), :)
+    pad(bc, y) =
+        bc isa SetValue ? (bc.val isa Function ? bc.val(Float64) : bc.val) :
+        bc isa Extrapolate{0} || length(y) == 1 ? y[1] :
+        bc isa Extrapolate{1} || length(y) == 2 ? 2 * y[1] - y[2] : 3 * (y[1] - y[2]) + y[3]
+
+    # The values of x at inds, padded beyond each end of the column by the padding of that
+    # end from the values at inds in the column closest to it (or the end value if none).
+    function padded(x, inds, bottom, top, periodic)
+        n = length(x)
+        periodic && return x[mod1.(inds, n)]
+        y = x[filter(in(1:n), inds)]
+        isempty(y) && push!(y, x[clamp(inds[1], 1, n)])
+        return [i < 1 ? pad(bottom, y) : i > n ? pad(top, reverse(y)) : x[i] for i in inds]
+    end
+    windows = ((-1, 1), (0, 2), (-half, half), (-half - 1, half + 1), (half, 1 + half))
+    paddings = (SetValue(Operators.nan), Extrapolate.((0, 1, 2))..., SetValue(7.0))
+    on_cpu = device isa ClimaComms.AbstractCPUDevice
+    for (d, u) in (on_cpu ? windows : windows[3:4]), on_centers in (true, false)
+        inds(j) = [j + (o isa PlusHalf ? o.i + !on_centers : o) for o in d:u]
+        for (nelems, periodic) in ((1, false), (2, false), (5, false), (5, true))
+            (cspace, fspace) = column_spaces(nelems, periodic)
+            x = @. 1 + sin(4 * $(Fields.coordinate_field(on_centers ? cspace : fspace).z))
+            for (k, bottom) in enumerate(periodic ? paddings[1:1] : paddings)
+                top = paddings[mod1(k + 3, 5)]
+                result = Stencil{d, u}(; bottom, top).(x)
+                @test axes(result) === (xor(on_centers, d isa PlusHalf) ? cspace : fspace)
+                values = rows(result)
+                reference = stack(axes(values, 1); dims = 1) do j
+                    padded(vec(rows(x)), inds(j), bottom, top, periodic)
+                end
+                @test isapprox(values, reference; nans = true)
+            end
+        end
+    end
+    (cspace, fspace) = column_spaces(4)
+    (ᶜz, ᶠz) = (Fields.coordinate_field(cspace).z, Fields.coordinate_field(fspace).z)
+
+    # Padding values of another type promote every value, unless they are never used.
+    Row = ClimaCore.MatrixFields.BidiagonalMatrixRow
+    padded_ints = Stencil{-half, half}(; bottom = SetValue(1.5), top = SetValue(1.5))
+    @test eltype(padded_ints.(@. round(Int, 10 * ᶜz))) == Row{Float64}
+    @test_throws ErrorException Operators.nan(Int)
+    @test eltype(Stencil{-half, half}(Extrapolate()).(@. round(Int, 10 * ᶜz))) == Row{Int}
+    @test eltype(Stencil{-half, half}().(@. round(Int, 10 * ᶠz))) == Row{Int}
+
+    # Tuple values are padded componentwise.
+    ᶜx = @. 1 + ᶜz^2
+    (x₁, x₄) = rows(ᶜx)[[1, 4]]
+    padded_tuples = Stencil{-half, half}(; bottom = SetValue(1.0)).(map(x -> (x, 2x), ᶜx))
+    @test isequal(rows(padded_tuples)[[1, 5], :], [1 1 x₁ 2x₁; x₄ 2x₄ NaN NaN])
+
+    # A level and a whole-space Field or lazy broadcast are read at the ends of their
+    # columns, and a stencil expression is evaluated at the ends of its own column.
+    stencil(b, t) =
+        rows(Stencil{-half, half}(; bottom = SetValue(b), top = SetValue(t)).(ᶜx))
+    expected = stencil(rows(ᶜz)[1], rows(ᶜz)[4])
+    @test stencil(Fields.level(ᶜz, 1), ᶜz) ≈ expected
+    deep(x) = foldl((x, _) -> Base.broadcasted(identity, x), 1:3; init = x)
+    @test stencil(deep(ᶜz), Base.broadcasted(Operators.InterpolateF2C(), ᶠz)) ≈ expected
+
+    # FCTZalesak caches its lazy arguments in one pass, even those too deep to recompute.
+    (ᶠA, ᶜΦ) = (Geometry.Contravariant3Vector.(ᶠz), Base.broadcasted(tuple, ᶜx, deep(ᶜx)))
+    zalesak = Base.broadcasted(Operators.FCTZalesak(), deep(ᶠA), ᶜΦ)
+    @test Operators.num_caching_operators(Base.Broadcast.instantiate(zalesak)) == 1
+end
+
 @testset "Removed boundary conditions are rejected" begin
     # These operator/boundary-condition combinations were removed; each can be
     # written in terms of the remaining operators and boundary conditions (see
@@ -1114,8 +1182,10 @@ end
     # other arguments are from ᶜb or ᶠb.
     expressions = (
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠupwind(W(ᶠinterp(ᶜa)), ᶜb))),
+        (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠupwind(W(ᶠb), ᶜa))),
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠupwind3(W(ᶠa), ᶜb))),
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠvanleer(W(ᶠinterp(ᶜa)), ᶜb, FT(0.1)))),
+        (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠvanleer(W(ᶠb), ᶜa, FT(0.1)))),
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠfct(C3(ᶠa), ᶜb))),
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠzalesak(C3(ᶠa), tuple(ᶜb, ᶜb)))),
         (ᶜa, ᶠa, ᶜb, ᶠb) -> (@. ᶜdiv(ᶠtvd(C3(ᶠa), ᶜb, C3(ᶠb)))),
@@ -1150,10 +1220,12 @@ end
     # loop is broadcast against the column of each slice.
     ᶜresult = similar(ᶜx)
     ClimaCore.DataLayouts.foreach_column(ᶜresult, ᶜx) do ᶜresult, ᶜx
-        @. ᶜresult = ᶜdiv(ᶠupwind3(Geometry.WVector(ᶠcolumn), ᶜx))
+        @. ᶜresult =
+            ᶜdiv(ᶠupwind3(Geometry.WVector(ᶠcolumn), ᶜx)) + ᶜinterp(ᶠwinterp(ᶜcolumn, ᶜx))
         return nothing
     end
-    @test parent(ᶜresult) ≈ parent(@. ᶜdiv(ᶠupwind3(W(ᶠcolumn), ᶜx)))
+    @test parent(ᶜresult) ≈
+          parent(@. ᶜdiv(ᶠupwind3(W(ᶠcolumn), ᶜx)) + ᶜinterp(ᶠwinterp(ᶜcolumn, ᶜx)))
 
     # Integer and floating-point boundary values are converted to the type of the space,
     # but any other value (e.g., a Dual number used for differentiation) is kept.

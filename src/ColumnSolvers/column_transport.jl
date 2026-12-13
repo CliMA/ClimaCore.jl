@@ -163,46 +163,10 @@ end
 # Implicit donor-cell + Zalesak FCT vertical transport
 # ----------------------------------------------------------------------------
 
-# Implicit donor-cell M-matrix row from face extensive fluxes `ᶠJF` (0 on
-# boundary faces), reading `ᶠJF` once in shared memory.
-struct DonorMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
-    Δt::FT
-end
-
-Operators.return_space(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
-    Operators.check_faces(ᶠJF) &&
-    Operators.check_centers(ᶜρ_new, ᶜJ) &&
-    Fields.shared_space(ᶜJ)
-Operators.return_eltype(::DonorMatrixF2C{FT}, ᶠJF, ᶜρ_new, ᶜJ) where {FT} =
-    MatrixFields.TridiagonalMatrixRow{
-        promote_type(FT, eltype(ᶠJF), eltype(ᶜρ_new), eltype(ᶜJ)),
-    }
-Operators.stencil_interior_width(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
-    ((-Operators.half, Operators.half), (0, 0), (0, 0))
-Operators.reads_without_branching(::DonorMatrixF2C) = true
-Operators.reads_neighbors(::DonorMatrixF2C, ᶠJF, ᶜρ_new, ᶜJ) =
-    (Val(true), Val(false), Val(false))
-Base.@propagate_inbounds Operators.stencil_value(
-    op::DonorMatrixF2C,
-    space,
-    idx,
-    ᶠJF,
-    ᶜρ_new,
-    ᶜJ,
-) = Operators.stencil_interior(op, space, idx, ᶠJF, ᶜρ_new, ᶜJ)
-Base.@propagate_inbounds function Operators.stencil_interior(
-    op::DonorMatrixF2C,
-    space,
-    idx,
-    ᶠJF,
-    ᶜρ_new,
-    ᶜJ,
-)
-    JF_bot = Operators.column_value(ᶠJF, space, idx - Operators.half)
-    JF_top = Operators.column_value(ᶠJF, space, idx + Operators.half)
-    ρ_new_k = Operators.column_value(ᶜρ_new, space, idx)
-    J_k = Operators.column_value(ᶜJ, space, idx)
-    Δt, JF_bot, JF_top, ρ_new_k, J_k = promote(op.Δt, JF_bot, JF_top, ρ_new_k, J_k)
+# Implicit donor-cell M-matrix row of a center from the extensive fluxes `JF_values` of its
+# faces (0 on boundary faces).
+@inline function donor_row(Δt, JF_values, ρ_new_k, J_k)
+    Δt, JF_bot, JF_top, ρ_new_k, J_k = promote(Δt, JF_values..., ρ_new_k, J_k)
     z = zero(Δt)
     s = Δt / J_k
     sub = -s * max(JF_bot, z)
@@ -557,10 +521,9 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    donor_mat = DonorMatrixF2C(Δt)
 
     ᶠJF = @. ᶠset_zero(extensive_face_flux(ᶠmass_flux, ᶠlg))
-    ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
+    ᶜM = @. donor_row(Δt, ᶜface_values(ᶠJF), ρ_new, ᶜJ)
 
     _transport_chunks_first_order!(ρχs, ᶜM, ρ_new, _batch_chunk_size(FT))
     return nothing
@@ -580,11 +543,10 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(extensive_face_flux(ᶠmass_flux, ᶠlg))
-    ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
+    ᶜM = @. donor_row(Δt, ᶜface_values(ᶠJF), ρ_new, ᶜJ)
     ᶜmass = @. ᶜJ * ρ_new
     ᶠc_face = @. face_cfl(ᶠJF, ᶜmass)
     ᶠdt_JF_wC = @. Δt * ᶠJF * ifelse(ᶠc_face > o, inv(ᶠc_face), o)
@@ -616,11 +578,10 @@ end
         top = Operators.SetValue(z),
     )
     ᶜdiff = Operators.FaceDifferenceF2C()
-    donor_mat = DonorMatrixF2C(Δt)
     face_cfl = Operators.FaceCourantC2F(Δt)
 
     ᶠJF = @. ᶠset_zero(extensive_face_flux(ᶠmass_flux, ᶠlg))
-    ᶜM = @. donor_mat(ᶠJF, ρ_new, ᶜJ)
+    ᶜM = @. donor_row(Δt, ᶜface_values(ᶠJF), ρ_new, ᶜJ)
     ᶜmass = @. ᶜJ * ρ_new
     ᶠc_face = @. face_cfl(ᶠJF, ᶜmass)
     ᶠdt_JF_wC = @. Δt * ᶠJF * ifelse(ᶠc_face > o, inv(ᶠc_face), o)

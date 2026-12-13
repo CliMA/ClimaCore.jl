@@ -213,7 +213,8 @@ function op_advection_like!(c, f, bcs)
     return nothing
 end
 n_reads_writes(::Type{typeof(op_advection_like!)}) = 5 # 1 write + 4 reads (1 metric term)
-# Combines ClimaAtmos's centered and third-order upwind vertical transport
+
+# Combines ClimaAtmos's centered and van Leer-limited vertical transport
 # with its vertical diffusive flux divergence. There is no physical meaning to this operator;
 # https://github.com/CliMA/ClimaAtmos.jl/blob/a7a377e5215c901d5a325a495ec5d52d30c0b404/src/prognostic_equations/implicit/implicit_tendency.jl#L127-L131
 # https://github.com/CliMA/ClimaAtmos.jl/blob/a7a377e5215c901d5a325a495ec5d52d30c0b404/src/prognostic_equations/implicit/implicit_tendency.jl#L144-L148
@@ -233,13 +234,33 @@ function op_atmos_like!(c, f, bcs)
         bottom = Operators.SetValue(CT3(FT(0))),
         top = Operators.SetValue(CT3(FT(0))),
     )
-    ᶠupwind3 = Operators.Upwind3rdOrderBiasedProductC2F()
+    ᶠwinterp = Operators.WeightedInterpolateC2F(
+        bottom = Operators.Extrapolate(),
+        top = Operators.Extrapolate(),
+    )
+    ᶠlvl = Operators.LinVanLeerC2F(; constraint = Operators.MonotoneLocalExtrema())
+    ᶜJ = Fields.local_geometry_field(c).J
     @. c.y =
-        -(ᶜdiv(ᶠinterp(c.D) * f.ᶠu³ * ᶠinterp(c.U))) - ᶜdiv(ᶠupwind3(f.w, c.x)) +
+        -(ᶜdiv(ᶠinterp(c.D) * f.ᶠu³ * ᶠinterp(c.U))) -
+        ᶜdiv(ᶠwinterp(ᶜJ, c.D) * ᶠlvl(f.ᶠu³, c.x, FT(1))) +
         ᶜdiv(ᶠinterp(c.s1) * ᶠgrad(c.s2))
     return nothing
 end
-n_reads_writes(::Type{typeof(op_atmos_like!)}) = 9 # 1 write + 8 reads (1 metric term)
+n_reads_writes(::Type{typeof(op_atmos_like!)}) = 9 # 1 write + 8 reads (2 metric terms)
+
+#### Column solvers
+function op_implicit_vertical_transport!(c, f, bcs)
+    ᶜJ = Fields.local_geometry_field(c).J
+    ColumnSolvers.implicit_vertical_transport!(c.s1, ᶜJ, f.ᶠu³, 1; order = Val(:fct))
+    return nothing
+end
+n_reads_writes(::Type{typeof(op_implicit_vertical_transport!)}) = 4 # 1 write + 3 reads (1 metric term)
+function op_implicit_vertical_diffusion!(c, f, bcs)
+    ᶜJ = Fields.local_geometry_field(c).J
+    ColumnSolvers.implicit_vertical_diffusion!(c.s2, ᶜJ, f.s1, 1)
+    return nothing
+end
+n_reads_writes(::Type{typeof(op_implicit_vertical_diffusion!)}) = 4 # 1 write + 3 reads (1 metric term)
 
 function op_broadcast_example1!(c, f, bcs)
     Fields.bycolumn(axes(f.ᶠu³)) do colidx

@@ -127,7 +127,7 @@ combined_values_bytes(op::O, output_column, input_column) where {O} =
 @inline scanned_column(arg) = apply_operators(arg)
 @inline function scanned_column(bc::StencilBroadcasted)
     has_private_buffers(bc) || return apply_operators(bc)
-    stencil_bc = pointwise_stencil(bc, caching_fusion(bc))
+    stencil_bc = pointwise_stencil(bc)
     dest = register_similar(destination_template(stencil_bc), eltype(stencil_bc))
     return apply_stencil!(dest, stencil_bc, Val(true))
 end

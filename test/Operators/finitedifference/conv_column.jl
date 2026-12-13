@@ -12,7 +12,7 @@ device = ClimaComms.device()
 @isdefined(TU) || include(
     joinpath(pkgdir(ClimaCore), "test", "TestUtilities", "TestUtilities.jl"),
 );
-import .TestUtilities: convergence_rate
+import .TestUtilities: convergence_rate, ColumnFiniteDifferenceSpaces
 
 # Visualization artifacts: the advection testsets below record the flux and its
 # divergence `adv_wc` at every resolution, so that the convergence rates can be
@@ -1206,6 +1206,34 @@ advection_convergence_cases = [
 for case in advection_convergence_cases
     @testset "$(case.name)" begin
         test_advection_convergence(case)
+    end
+end
+
+# The face values of Upwind3rdOrderFaceIncrementC2F converge at ~2.5 in L2 over the
+# non-boundary faces, and at ~2 at the faces next to the boundary faces, whose far-upwind cells
+# are padded by Extrapolate{1}.
+@testset "Upwind3rdOrderFaceIncrementC2F face values (uniform and stretched)" begin
+    FT = Float64
+    n_elems_seq = 2 .^ (4, 6, 8, 10)
+    primitive(z) = -cos(z) + (z + sin(z)) / 2 # of c_curved_zero, on [-π, π] moved to [0, 2π]
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    for h_scale in (nothing, 2π), s in (1, -1)
+        (err, err_one_in) = (zeros(FT, 4), zeros(FT, 4))
+        for (k, n) in enumerate(n_elems_seq)
+            (cs, fs) = ColumnFiniteDifferenceSpaces(FT; zelem = n, z_max = 2π, h_scale)
+            ᶠz = Fields.coordinate_field(fs).z
+            ᶜχ = @. ᶜdiff(primitive(ᶠz - π)) / ᶜdiff(ᶠz)
+            (ᶠJF, ᶜJ) = (fill(FT(s), fs), Fields.local_geometry_field(cs).J)
+            Δ = vec(Array(parent(Operators.Upwind3rdOrderFaceIncrementC2F().(ᶠJF, ᶜχ, ᶜJ))))
+            (z, χ) = (vec(Array(parent(ᶠz))) .- π, vec(Array(parent(ᶜχ))))
+            face_error = [χ[s > 0 ? f - 1 : f] + Δ[f] - c_curved_zero(z[f]) for f in 2:n]
+            err[k] = sqrt(sum(abs2, face_error) * 2π / n)
+            err_one_in[k] = max(abs(face_error[1]), abs(face_error[end]))
+        end
+        Δh = 2π ./ n_elems_seq
+        (conv, conv_one_in) = convergence_rate.((Tuple(err), Tuple(err_one_in)), (Δh,))
+        @test all(≥(2.3), conv)
+        @test conv_one_in[end] ≈ 2 atol = 0.1
     end
 end
 

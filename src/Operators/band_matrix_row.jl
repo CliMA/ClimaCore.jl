@@ -1,3 +1,10 @@
+import LinearAlgebra: UniformScaling
+import ..Utilities: PlusHalf, half, AutoBroadcaster
+
+# Types are printed with the aliases exported by the module that defines them.
+export DiagonalMatrixRow,
+    BidiagonalMatrixRow, TridiagonalMatrixRow, QuaddiagonalMatrixRow, PentadiagonalMatrixRow
+
 """
     BandMatrixRow{ld}(entries...)
 
@@ -104,6 +111,8 @@ band_matrix_row_type(ld, ud, T) = BandMatrixRow{ld, ud - ld + 1, T}
 
 Base.eltype(::Type{BandMatrixRow{ld, bw, T}}) where {ld, bw, T} = T
 
+Base.iterate(row::BandMatrixRow, state...) = iterate(row.entries, state...)
+
 Base.map(f::F, rows::BandMatrixRow...) where {F} =
     BandMatrixRow{lower_diagonal(rows)}(
         map(f, map(row -> row.entries, rows)...)...,
@@ -202,8 +211,8 @@ Base.one(::Type{BandMatrixRow{ld, bw, T}}) where {ld, bw, T} =
     error("A non-square matrix does not have a corresponding identity matrix") :
     one(DiagonalMatrixRow{T})
 
-inv(row::DiagonalMatrixRow) = DiagonalMatrixRow(inv(row[0]))
-inv(::BandMatrixRow{ld, bw}) where {ld, bw} = error(
+Base.inv(row::DiagonalMatrixRow) = DiagonalMatrixRow(inv(row[0]))
+Base.inv(::BandMatrixRow{ld, bw}) where {ld, bw} = error(
     "The inverse of a matrix with $bw diagonals is generally a dense matrix, \
      so it cannot be represented using BandMatrixRows",
 )

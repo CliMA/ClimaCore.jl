@@ -255,7 +255,7 @@ function DataLayouts.required_shared_memory(solve::ColumnwiseSolve, slices)
 end
 DataLayouts.uses_shared_memory(solve::ColumnwiseSolve, slices) =
     DataLayouts.required_shared_memory(solve, slices) > 0 ||
-    !Operators.caches_in_registers(DataLayouts.DataScope(slices[1]), slices[1], Val(true))
+    !Operators.caches_in_registers(DataLayouts.DataScope(slices[1]), slices[1])
 
 # The offset of the staged solution (see ColumnwiseSolve): the bytes of the
 # buffers of the solves. It is nothing for a block diagonal solve, which does

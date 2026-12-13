@@ -99,6 +99,20 @@ end
     @test ∇z == WVector.(∇.(fz))
 end
 
+@testset "SetBoundaryOperator skips its argument at the ends" begin
+    hv_center_space, _ = hvspace_3D((-1.0, 1.0), (-1.0, 1.0), (0.0, 1.0), 2, 2, 5, 3)
+    z = Fields.coordinate_field(hv_center_space).z
+    ∂ = Operators.GradientC2F()
+    B = Operators.SetBoundaryOperator(;
+        bottom = Operators.SetValue(WVector(0.0)),
+        top = Operators.SetValue(WVector(0.0)),
+    )
+
+    # Without boundary conditions, ∂ reads NaNs at the ends, which transform rejects.
+    result = @. B(Geometry.transform(Geometry.WAxis(), ∂(z^2)))
+    @test !any(isnan, parent(result))
+end
+
 @testset "Horizontal operators on extracted column spaces" begin
     @testset "3D Box space -> column" begin
         hv_center_space, _ =

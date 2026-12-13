@@ -9,7 +9,7 @@ import Adapt
 import ClimaComms
 using UnrolledUtilities
 
-import ..Utilities: @noconsts, @drop_recursion_limits
+import ..Utilities: @noconsts, @drop_recursion_limits, @disable_licm
 import ..Utilities: add_auto_broadcasters, drop_auto_broadcasters, auto_broadcasted
 import ..Utilities: AutoBroadcaster, is_auto_broadcastable
 import ..Utilities:

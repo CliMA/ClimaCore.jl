@@ -37,7 +37,7 @@ trial_time(time_ns::Real) = time_ns
 show_trial(trial::BenchmarkTools.Trial) = show(stdout, MIME("text/plain"), trial)
 show_trial(time_ns::Real) = println("Mean device time: $(round(time_ns; digits = 1)) ns")
 
-import ClimaCore: Domains, Meshes, Spaces, Fields, Operators, Topologies
+import ClimaCore: Domains, Meshes, Spaces, Fields, Operators, Topologies, ColumnSolvers
 import ClimaCore.Domains: Geometry
 
 field_vars(::Type{FT}) where {FT} = (;
@@ -155,7 +155,7 @@ bcs_tested(c, ::typeof(op_broadcast_example1!)) = ((;), )
 bcs_tested(c, ::typeof(op_broadcast_example2!)) = ((;), )
 
 bcs_tested(c, ::typeof(op_GradientF2C!)) = ((;), set_value_bcs(c))
-bcs_tested(c, ::typeof(op_GradientC2F!)) = (set_gradient_value_bcs(c),)
+bcs_tested(c, ::typeof(op_GradientC2F!)) = (set_gradient_value_bcs(c), set_value_bcs(c))
 bcs_tested(c, ::typeof(op_DivergenceF2C!)) =
     ((;), set_value_contra3_bcs(c), extrapolate_bcs(c))
 bcs_tested(c, ::typeof(op_DivergenceC2F!)) = (set_divergence_bcs(c), )
@@ -166,9 +166,10 @@ bcs_tested(c, ::typeof(op_BottomBiasedF2C!)) = ((;), set_bot_value_bc(c))
 bcs_tested(c, ::typeof(op_TopBiasedC2F!)) = (set_top_value_bc(c),)
 bcs_tested(c, ::typeof(op_TopBiasedF2C!)) = ((;), set_top_value_bc(c))
 bcs_tested(c, ::typeof(op_CurlC2F!)) = (set_curl_bcs(c),)
-# The advection operators are benchmarked with no boundary conditions, i.e. with
-# their default `Extrapolate{0}` ghost-point extrapolation.
-bcs_tested(c, ::typeof(op_UpwindBiasedProductC2F!)) = ((;),)
+
+# The advection operators are benchmarked with their default `Extrapolate{0}` ghost-point
+# extrapolation, and UpwindBiasedProductC2F also with SetValue.
+bcs_tested(c, ::typeof(op_UpwindBiasedProductC2F!)) = ((;), set_value_bcs(c))
 bcs_tested(c, ::typeof(op_Upwind3rdOrderBiasedProductC2F!)) = ((;),)
 
 # Composed operators (bcs handled case-by-case)
@@ -196,6 +197,8 @@ bcs_tested(c, ::typeof(op_wide_sum_8!)) = ((;),)
 bcs_tested(c, ::typeof(op_diffusion_like!)) = ((;),)
 bcs_tested(c, ::typeof(op_advection_like!)) = ((;),)
 bcs_tested(c, ::typeof(op_atmos_like!)) = ((;),)
+bcs_tested(c, ::typeof(op_implicit_vertical_transport!)) = ((;),)
+bcs_tested(c, ::typeof(op_implicit_vertical_diffusion!)) = ((;),)
 
 function short_name(key)
     to_short = (
@@ -363,9 +366,7 @@ function benchmark_operators_base(bm, trials, t_min, cfield, ffield, name; compi
         op_CurlC2F!,
         #### Mixed / adaptive
         op_UpwindBiasedProductC2F!, # TODO: do we need to test this for different w values?
-        # TODO: This is throwing an index error (bad/incompatible BCs)
-        #       Is it possible to unit test this?
-        # op_Upwind3rdOrderBiasedProductC2F!, # TODO: do we need to test this for different w values?
+        op_Upwind3rdOrderBiasedProductC2F!,
         #### Composed
         op_divUpwind3rdOrderBiasedProductC2F!,
         op_divgrad_CC!,
@@ -382,6 +383,9 @@ function benchmark_operators_base(bm, trials, t_min, cfield, ffield, name; compi
         op_diffusion_like!,
         op_advection_like!,
         op_atmos_like!,
+        #### Column solvers
+        op_implicit_vertical_transport!,
+        op_implicit_vertical_diffusion!,
     ]
 
     @info "Benchmarking $name operators, this may take a minute or two..."

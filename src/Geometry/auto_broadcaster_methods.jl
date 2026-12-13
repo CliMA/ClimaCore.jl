@@ -44,7 +44,7 @@ Jcontravariant3(x::AutoBroadcaster, lg) =
         fieldtype_vals(unwrap(Y));
         init = nothing,
     )
-@inline projected_metric(::Union{Tuple, NamedTuple}, _, _) = nothing
+@inline projected_metric(::Union{Tuple, NamedTuple}, ::Val, _) = nothing
 @inline projected_metric(axes::Union{Tuple, NamedTuple}, val::Val{<:AbstractTensor}, lg) =
     unrolled_mapreduce(
         component_axes -> projected_metric(component_axes, val, lg),

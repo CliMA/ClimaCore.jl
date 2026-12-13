@@ -98,44 +98,13 @@ end
 # `Geometry.Jcontravariant3(Geometry.Covariant3Vector(w), lg)`.
 @inline face_conductance(lg, w) = lg.J * parent(lg.gⁱʲ)[end] * w
 
-# Symmetric backward-Euler diffusion tridiagonal row from interior face
-# conductances `ᶠG` (0 on boundary faces), reading `ᶠG` once in shared memory.
-struct DiffusionMatrixF2C{FT} <: Operators.FiniteDifferenceOperator
-    Δt::FT
-end
+# Values of a face field at the two faces of each center.
+const ᶜface_values = Operators.Stencil{-Operators.half, Operators.half}()
 
-Operators.return_space(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
-    Operators.check_faces(ᶠG) && Operators.check_centers(ᶜρ, ᶜJ) && Fields.shared_space(ᶜJ)
-Operators.return_eltype(::DiffusionMatrixF2C{FT}, ᶠG, ᶜρ, ᶜJ) where {FT} =
-    MatrixFields.TridiagonalMatrixRow{
-        promote_type(FT, eltype(ᶠG), eltype(ᶜρ), eltype(ᶜJ)),
-    }
-Operators.stencil_interior_width(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
-    ((-Operators.half, Operators.half), (0, 0), (0, 0))
-Operators.reads_without_branching(::DiffusionMatrixF2C) = true
-Operators.reads_neighbors(::DiffusionMatrixF2C, ᶠG, ᶜρ, ᶜJ) =
-    (Val(true), Val(false), Val(false))
-Base.@propagate_inbounds Operators.stencil_value(
-    op::DiffusionMatrixF2C,
-    space,
-    idx,
-    ᶠG,
-    ᶜρ,
-    ᶜJ,
-) = Operators.stencil_interior(op, space, idx, ᶠG, ᶜρ, ᶜJ)
-Base.@propagate_inbounds function Operators.stencil_interior(
-    op::DiffusionMatrixF2C,
-    space,
-    idx,
-    ᶠG,
-    ᶜρ,
-    ᶜJ,
-)
-    G_bot = Operators.column_value(ᶠG, space, idx - Operators.half)
-    G_top = Operators.column_value(ᶠG, space, idx + Operators.half)
-    ρ_k = Operators.column_value(ᶜρ, space, idx)
-    J_k = Operators.column_value(ᶜJ, space, idx)
-    Δt, G_bot, G_top, ρ_k, J_k = promote(op.Δt, G_bot, G_top, ρ_k, J_k)
+# Symmetric backward-Euler diffusion tridiagonal row of a center from the conductances
+# `G_values` of its faces (0 on boundary faces).
+@inline function diffusion_row(Δt, G_values, ρ_k, J_k)
+    Δt, G_bot, G_top, ρ_k, J_k = promote(Δt, G_values..., ρ_k, J_k)
     sub = -Δt * G_bot
     diag = muladd(J_k, ρ_k, Δt * (G_top + G_bot))
     sup = -Δt * G_top
@@ -422,10 +391,9 @@ end
         bottom = Operators.SetValue(z),
         top = Operators.SetValue(z),
     )
-    diff_mat = DiffusionMatrixF2C(Δt)
 
     ᶠG = @. ᶠset_zero(face_conductance(ᶠlg, ᶠw))
-    ᶜA = @. diff_mat(ᶠG, ρ, ᶜJ)
+    ᶜA = @. diffusion_row(Δt, ᶜface_values(ᶠG), ρ, ᶜJ)
 
     _diffusion_solve_chunks!(
         ρχs,

@@ -126,6 +126,8 @@ Subtypes:
 """
 abstract type ThisCooperativeGroup <: DataLayouts.DataScope end
 
+@inline DataLayouts.disables_licm(::Union{ThisKernel, ThisCooperativeGroup}) = true
+
 # O(1) subscope checks short-circuit the recursive `partition` chain so that
 # `is_subscope` constant-folds on host kernel launches and device code. A
 # `ThisSubBlock{M}` is a subscope of `ThisSubBlock{N}` whenever `M` evenly
@@ -357,7 +359,7 @@ end
 
 # An allocation that does not fit in the region of its sub-block fails to compile, with an
 # error that names the bytes it needs (see launch_slice_loop, which reports it). Values that
-# can be recomputed are never allocated beyond the level (see Operators.caches_values), so
+# can be recomputed are never allocated beyond the level (see Operators.is_cached_arg), so
 # this is reached by buffers that cannot be, like those of spectral element operators and
 # of register temporaries read at neighboring points. Block allocations are sized by their
 # launches instead (see DynamicShmem).

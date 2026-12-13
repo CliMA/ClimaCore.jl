@@ -299,7 +299,7 @@ shmem_level_name(::DataLayouts.ThisThread) = ":none"
 # rest goes to more blocks and the L1 cache), and one thread per slice beyond :max. A loop
 # whose buffers are not known is launched at :medium when its slices are wider than a warp,
 # and without shared memory when they are not: sub-blocks of at most a warp cache the values
-# they read without branching in registers (see Operators.caches_in_registers) and rarely
+# they read at neighboring points in registers (see Operators.caches_in_registers) and rarely
 # allocate any buffer, while the reservation of the :medium level shrinks the L1 cache of
 # the kernel (2-4% slower fused column bodies of 32 faces on an A100). A buffer that exceeds
 # the level (a fixed level, or at :auto that of a loop whose buffers are not known, including

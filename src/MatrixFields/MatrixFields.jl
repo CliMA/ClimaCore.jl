@@ -66,6 +66,9 @@ import ..Grids
 import ..Spaces
 import ..Fields
 import ..Operators
+import ..Operators: BandMatrixRow, DiagonalMatrixRow, BidiagonalMatrixRow
+import ..Operators: TridiagonalMatrixRow, QuaddiagonalMatrixRow, PentadiagonalMatrixRow
+import ..Operators: outer_diagonals, lower_diagonal, band_matrix_row_type, FDOperatorMatrix
 
 export DiagonalMatrixRow,
     BidiagonalMatrixRow,
@@ -75,12 +78,9 @@ export DiagonalMatrixRow,
 export FieldVectorKeys, FieldMatrixKeys, FieldVectorView, FieldMatrix
 export FieldMatrixWithSolver
 
-include("band_matrix_row.jl")
-
 const ColumnwiseBandMatrixField = Fields.Field{<:DataLayout{<:BandMatrixRow}}
 
 include("matrix_shape.jl")
-include("matrix_multiplication.jl")
 include("lazy_operators.jl")
 include("operator_matrices.jl")
 include("field2arrays.jl")
@@ -93,9 +93,8 @@ include("field_matrix_iterative_solver.jl")
 include("field_matrix_with_solver.jl")
 
 # Extend the recursion limit removal in Operators to the methods defined above.
-@drop_recursion_limits Operators.stencil_value, Operators.stencil_interior,
-matrix_row_value, projected_value, run_field_matrix_solver!, solve_columns!,
-band_solve_steps
+@drop_recursion_limits Operators.stencil_value, run_field_matrix_solver!,
+solve_columns!, band_solve_steps
 
 # Evaluate multiplications in left-associative order. This should technically be
 # right-associative, but flipping the order worsens performance in GPU kernels,
@@ -105,10 +104,25 @@ band_solve_steps
 @inline @noconsts Base.broadcasted(::Fields.AbstractFieldStyle, ::typeof(*), arg, args...) =
     unrolled_reduce(@inline((x, y) -> Base.broadcasted(*, x, y)), args; init = arg)
 
-@inline @noconsts Base.broadcasted(style::Fields.AbstractFieldStyle, ::typeof(*), x, y) =
-    check_entry(FieldNamePair, x) && check_entry(FieldName, y) ?
-    Base.broadcasted(MultiplyColumnwiseBandMatrixField(), x, projected_operand(x, y)) :
-    auto_broadcasted(style, *, (x, y))
+# The entries of the second factor of a product are projected onto the dual axes of the
+# entries of the first (see Operators.projected_operand).
+@inline @noconsts function Base.broadcasted(
+    style::Fields.AbstractFieldStyle,
+    ::typeof(*),
+    x,
+    y,
+)
+    check_entry(FieldNamePair, x) && check_entry(FieldName, y) ||
+        return auto_broadcasted(style, *, (x, y))
+    T = eltype(x)
+    axes =
+        T != Union{} && T <: BandMatrixRow ?
+        Geometry._dual_axes_for_projection(eltype(T)) : nothing
+    y′ =
+        isnothing(axes) ? y :
+        Operators.projected_operand(axes, Fields.local_geometry_field(column_axes(x)), y)
+    return Base.broadcasted(MultiplyColumnwiseBandMatrixField(), x, y′)
+end
 
 function Base.broadcasted(
     ::MultiplyColumnwiseBandMatrixField,

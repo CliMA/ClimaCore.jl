@@ -163,10 +163,10 @@ function fd_advection_results(center_space, face_space)
     )
 end
 
-# The pointwise-evaluated advection operators (no operator-matrix rewrite):
-# LinVanLeerC2F, FCTZalesak (tuple-valued advected field and neighboring-face
-# velocities) and TVDLimitedFluxC2F (contravariant extra parameter). Safe on
-# 1- and 2-center columns, where they clamp all indices.
+# The advection operators LinVanLeerC2F, FCTZalesak (tuple-valued advected field
+# and neighboring-face velocities), TVDLimitedFluxC2F (contravariant extra
+# parameter) and Upwind3rdOrderBiasedProductC2F. Safe on 1- and 2-center
+# columns, where they clamp all indices.
 function fd_pointwise_advection_results(center_space, face_space)
     (; FT, x, w, u³) = fd_advection_inputs(center_space, face_space)
     lvl = Operators.LinVanLeerC2F(
@@ -174,10 +174,12 @@ function fd_pointwise_advection_results(center_space, face_space)
     )
     fctz = Operators.FCTZalesak()
     tvd = Operators.TVDLimitedFluxC2F(method = Operators.MinModLimiter())
+    up3 = Operators.Upwind3rdOrderBiasedProductC2F()
     return (
         lvl.(w, x, FT(0.1)),
         fctz.(u³, tuple.(x, x .* FT(0.9))),
         tvd.(u³, x, u³),
+        up3.(w, x),
     )
 end
 
@@ -227,11 +229,7 @@ end
         @test all(isfinite, Array(parent(field)))
     end
 
-    # Pointwise advection operators, whose ghost handling clamps every index.
-    # (The matrix-rewritten Upwind3rdOrderBiasedProductC2F is excluded on 1-
-    # and 2-center columns: the CPU matrix multiply currently reads past the
-    # column end when the two boundary windows overlap, which is a BoundsError
-    # under --check-bounds=yes; see matrix_multiplication.jl.)
+    # Advection operators, whose ghost handling clamps every index.
     for (field, field_cpu) in zip(
         fd_pointwise_advection_results(spaces...),
         fd_pointwise_advection_results(spaces_cpu...),
@@ -259,8 +257,8 @@ end
     end
     spaces = two_level_spaces(test_device)
     spaces_cpu = two_level_spaces(cpu_device)
-    # As for Nv = 1, the pointwise advection operators are included and the
-    # matrix-rewritten ones excluded (see the comment there).
+
+    # As for Nv = 1, the advection operators are included.
     results = (
         fd_f2c_results(spaces...)...,
         fd_c2f_results(spaces...)...,
@@ -470,13 +468,17 @@ end
             ),
         ),
     )
+
+    # The divergence amplifies the roundoff of the Upwind3 fluxes: a 1-ulp change of
+    # each flux changes it by up to ~6 eps of its largest value.
     for (spaces, spaces_cpu) in
         zip(tuple_flux_spaces(test_device), tuple_flux_spaces(cpu_device))
-        for (field, field_cpu) in zip(
+        for (field, field_cpu, rtol) in zip(
             fd_tuple_flux_results(spaces...),
             fd_tuple_flux_results(spaces_cpu...),
+            (10 * eps(FT), 100 * eps(FT)),
         )
-            @test device_matches_cpu(field, field_cpu; rtol = 10 * eps(FT))
+            @test device_matches_cpu(field, field_cpu; rtol)
             @test all(isfinite, Array(parent(field)))
         end
     end

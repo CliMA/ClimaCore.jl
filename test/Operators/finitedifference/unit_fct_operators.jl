@@ -78,25 +78,37 @@ end
         ᶠJF_pos = fill(FT(1), fspace)
         ᶠΔ_pos = @. ᶠupw3(ᶠJF_pos, ᶜχ, ᶜJ)
         Δ_pos_h = vec(Array(parent(ᶠΔ_pos)))
-        @test Δ_pos_h[1] == zero(FT)
-        @test Δ_pos_h[nz + 1] == zero(FT)
         for f in 3:nz
             @test χ_cell_h[f - 1] + Δ_pos_h[f] ≈ p_val(z_f[f]) rtol = tol atol = tol
         end
-        # Boundary-adjacent face f = 2 uses 2-cell linear reconstruction.
+
+        # The face Courant number is zero on boundary faces, even where the flux is not.
         J_h = vec(Array(parent(ᶜJ)))
-        @test Δ_pos_h[2] ≈ J_h[1] * (χ_cell_h[2] - χ_cell_h[1]) / (J_h[1] + J_h[2]) rtol =
-            tol
+        courant_h = vec(Array(parent(Operators.FaceCourantC2F(FT(0.1)).(ᶠJF_pos, ᶜJ))))
+        @test courant_h[[1, nz + 1]] == zeros(FT, 2)
+        @test courant_h[2:nz] ≈ [FT(0.1) / min(J_h[f - 1], J_h[f]) for f in 2:nz]
 
         # Downward flux: interior faces f = 2:(nz - 1) have a far-upwind
         # neighbor.
         ᶠJF_neg = fill(FT(-1), fspace)
         ᶠΔ_neg = @. ᶠupw3(ᶠJF_neg, ᶜχ, ᶜJ)
         Δ_neg_h = vec(Array(parent(ᶠΔ_neg)))
-        @test Δ_neg_h[1] == zero(FT)
-        @test Δ_neg_h[nz + 1] == zero(FT)
         for f in 2:(nz - 1)
             @test χ_cell_h[f] + Δ_neg_h[f] ≈ p_val(z_f[f]) rtol = tol atol = tol
+        end
+
+        # The cells beyond each end have the linearly extrapolated value and the thickness
+        # of the end cell, so every face gets the three-cell increment of the padded column,
+        # in which face f is between the cells f + 1 and f + 2.
+        (g_bottom, g_top) = (2χ_cell_h[1] - χ_cell_h[2], 2χ_cell_h[nz] - χ_cell_h[nz - 1])
+        X = [g_bottom; g_bottom; χ_cell_h; g_top; g_top]
+        H = [J_h[1]; J_h[1]; J_h; J_h[nz]; J_h[nz]]
+        three_cell(u, c, d, h = H[u] + H[c], s = H[c] + H[d]) =
+            H[c] / (h + H[d]) * (h / s * (X[d] - X[c]) + H[d] / h * (X[c] - X[u]))
+        exact = 10 * eps(FT) * maximum(abs, χ_cell_h)
+        for f in (1, 2, nz, nz + 1)
+            @test Δ_pos_h[f] ≈ three_cell(f, f + 1, f + 2) atol = exact
+            @test Δ_neg_h[f] ≈ three_cell(f + 3, f + 2, f + 1) atol = exact
         end
 
         # Constant field has zero increment everywhere.
@@ -104,7 +116,7 @@ end
         @test all(iszero, Array(parent(@. ᶠupw3(ᶠJF_pos, ᶜconst, ᶜJ))))
         @test all(iszero, Array(parent(@. ᶠupw3(ᶠJF_neg, ᶜconst, ᶜJ))))
 
-        # With nz == 1, both faces are boundary faces and return zero.
+        # With nz == 1, the ghost cells have the value of the only cell.
         cspace1, fspace1 = TU.ColumnFiniteDifferenceSpaces(FT; zelem = 1, context)
         ᶠJF1 = fill(FT(1), fspace1)
         ᶜχ1 = fill(FT(2), cspace1)

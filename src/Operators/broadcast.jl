@@ -30,22 +30,39 @@ end
     return Broadcast.Broadcasted(style, op, args, axes)
 end
 
+# An operator of several arguments lowered to other broadcasts (see operator_broadcasted) has
+# its result space, as do the broadcasts evaluated at its points, and its arguments are compared
+# as an operator's (see instantiate), so that a column argument captured by the body of a slice
+# loop is read in every slice.
 @inline @noconsts function Broadcast.broadcasted(
     style::OperatorStyle,
     op::AbstractOperator,
     args...,
 )
-    FT = Spaces.undertype(return_space(op, args...))
+    space = return_space(op, args...)
     args′ = unrolled_map(args) do arg
         is_auto_broadcastable(eltype(arg)) ?
         Broadcast.broadcasted(add_auto_broadcasters, arg) : arg
     end
-    return operator_broadcasted(style, promote_bcs(op, FT), args′)
+    op′ = promote_bcs(op, Spaces.undertype(space))
+    bc = operator_broadcasted(style, op′, args′)
+    (bc isa Broadcast.Broadcasted && bc.f === op′ || length(args) == 1) && return bc
+    DataLayouts.needs_loop_setup(DataLayouts.DataScope(bc)) && check_arg_spaces(args)
+    return on_result_space(bc, space)
 end
-# Methods for specific operators can rewrite their broadcasts (e.g., MatrixFields replaces
-# linear finite difference operators with band matrix products).
+
+# Methods for specific operators can lower their broadcasts to other broadcasts.
 @noconsts operator_broadcasted(style, op, args) =
     Broadcast.Broadcasted(style, op, args)
+@noconsts on_result_space(arg, _) = arg
+@noconsts on_result_space(bc::Broadcast.Broadcasted{<:OperatorStyle}, space) =
+    bc isa OperatorBroadcasted && !passes_through(bc) ? bc :
+    Broadcast.Broadcasted(
+        bc.style,
+        bc.f,
+        map(Base.Fix2(on_result_space, space), bc.args),
+        space,
+    )
 
 const NonPointwiseBroadcasted{F} = Broadcast.Broadcasted{<:OperatorStyle, <:Any, F}
 const OperatorBroadcasted{Op <: AbstractOperator} = NonPointwiseBroadcasted{Op}
@@ -145,7 +162,7 @@ single_field_buffer_bytes(arg, ::Type{T} = eltype(arg)) where {T} = sizeof(T) * 
 # Bytes of a cached_arg buffer of T values at the points of arg (see cached_values).
 cached_bytes(arg, ::Type{T} = eltype(arg)) where {T} =
     let scope = DataLayouts.DataScope(arg)
-        caches_in_registers(scope, arg, Val(true)) ? 0 :
+        caches_in_registers(scope, arg) ? 0 :
         DataLayouts.scoped_buffer_bytes(scope, single_field_buffer_bytes(arg, T))
     end
 
@@ -166,7 +183,7 @@ cached_bytes(arg, ::Type{T} = eltype(arg)) where {T} =
 # one application are live at a time (see the buffer reuse invariant in apply_operator). In
 # the unlimited scopes of unsliced fields, any buffers fit and their bytes are not computed,
 # since run-time sizes would make the decisions taken when broadcasts are built (e.g., in
-# MatrixFields.projected_operand) type-unstable.
+# projected_operand) type-unstable.
 fits_buffers(bc, bytes = largest_application_bytes) =
     let limit = DataLayouts.total_buffer_limit(DataLayouts.DataScope(bc))
         limit == typemax(Int) || bytes(bc) <= limit
@@ -225,15 +242,8 @@ has_mutable_registers(array::SubArray) = has_mutable_registers(parent(array))
     ) : bc
 @drop_recursion_limits freeze_registers
 
-# A broadcast rebuilt over new arguments keeps the space it was instantiated with, since the
-# spaces of the arguments of a slice need not be comparable (see Fields.shared_space).
-@inline @noconsts function rebroadcasted(bc, args)
-    bc′ = Broadcast.broadcasted(bc.f, args...)
-    return Broadcast.Broadcasted(bc′.style, bc′.f, bc′.args, bc.axes)
-end
-
 # Like apply_operators, for an operator argument, which may keep operator broadcasts lazy;
-# reads is how the operator reads it (see arg_reads).
+# reads is how the operator reads it (see arg_neighbor_reads).
 @noconsts operator_arg(arg, reads = Val(false)) = apply_operators(arg)
 
 # Copy a slice into dest (spaces can differ); broadcasts skip .=, which infers loops twice.
@@ -261,9 +271,8 @@ DataLayouts.required_shared_memory(::typeof(apply_operators!), dest, bc) =
 # allocates_shared_buffer), which their bytes do not account for.
 uses_shared_buffers(arg) = false
 uses_shared_buffers(bc::NonPointwiseBroadcasted) =
+    bc isa OperatorBroadcasted && buffer_bytes(bc) > 0 ||
     unrolled_any(uses_shared_buffers, bc.args)
-uses_shared_buffers(bc::OperatorBroadcasted) =
-    buffer_bytes(bc) > 0 || unrolled_any(uses_shared_buffers, bc.args)
 
 # Whether an argument is in registers once its operators are applied (see apply_operators),
 # so that an operator reading it at other threads' points copies it into a buffer.
@@ -460,47 +469,43 @@ once. Arguments read at other threads' points (like `Restrict`'s) must not use t
 """
     fused_buffer(arg)
 
-Like [`cached_arg`](@ref) for an argument read without branching, but leaving `arg` lazy when it
-is a shallow `Broadcasted` over materialized values and a single thread owns the data.
+Like [`cached_arg`](@ref), but leaving `arg` lazy when it is a shallow `Broadcasted` over
+materialized values and a single thread owns the data.
 """
 @inline @noconsts fused_buffer(arg) = arg
 @inline @noconsts fused_buffer(bc::LazyField) =
     has_private_buffers(bc) && unrolled_all(arg -> !(arg isa LazyField), bc.args) ?
-    bc : cached_arg(bc, Val(true))
+    bc : cached_arg(bc)
 
 """
-    cached_arg(arg, branch_free, [Val(offset)])
+    cached_arg(arg, [Val(offset)])
 
 Prepare an argument that an operator reads at points other than the ones it evaluates, so
 that each of its values is computed once (by the thread that owns its point) and can be read
 by every thread in its scope. Lazy expressions and `Field`s in registers are evaluated by
-[`cached_values`](@ref), into a buffer (see the buffer reuse invariant in
-[`apply_operator`](@ref)) or, when `branch_free` is `Val(true)` (the operator reads it
-without branching on the point), possibly into registers. A buffer is placed at the byte
-`offset` of [`buffer_similar`](@ref).
+[`cached_values`](@ref), into a buffer at the byte `offset` of [`buffer_similar`](@ref) (see
+the buffer reuse invariant in [`apply_operator`](@ref)) or into registers.
 """
-@inline cached_arg(arg, branch_free, offset = Val(0)) =
-    is_cached(arg) ? cached_values(DataLayouts.DataScope(arg), arg, branch_free, offset) :
-    arg
+@inline cached_arg(arg, offset = Val(0)) =
+    is_cached(arg) ? cached_values(DataLayouts.DataScope(arg), arg, offset) : arg
 
 """
-    cached_values(scope, arg, branch_free, [Val(offset)])
+    cached_values(scope, arg, [Val(offset)])
 
 Evaluate an argument for [`cached_arg`](@ref) in a [`DataLayouts.DataScope`](@ref), by
 default into a buffer from [`materialize_buffer`](@ref); devices whose threads can read each
-other's registers keep arguments read without branching there (see [`register_values`](@ref)
-and [`caches_in_registers`](@ref)).
+other's registers keep arguments there (see [`register_values`](@ref),
+[`caches_in_registers`](@ref) and [`allows_branching`](@ref)).
 """
-@inline cached_values(scope, arg, branch_free, offset = Val(0)) =
-    materialize_buffer(arg, offset)
+@inline cached_values(scope, arg, offset = Val(0)) = materialize_buffer(arg, offset)
 
 """
-    caches_in_registers(scope, arg, branch_free)
+    caches_in_registers(scope, arg)
 
 Whether [`cached_values`](@ref) keeps `arg` in registers in `scope` (by default, it does not),
 so that caching it takes no shared memory.
 """
-@inline caches_in_registers(_, _, _) = false
+@inline caches_in_registers(_, _) = false
 
 # Whether cached_arg evaluates its argument into a buffer or registers.
 is_cached(_) = false
