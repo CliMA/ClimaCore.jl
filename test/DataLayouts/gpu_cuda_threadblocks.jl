@@ -33,7 +33,7 @@ end
     )
     @test map(num_threads, (1, 3, 32, 33, 64, 65, 80, 96, 97, 128, 129, 192, 193, 300)) ==
           (1, 4, 32, 64, 64, 96, 96, 96, 128, 128, 96, 96, 128, 128)
-    @test DataLayouts.partition(ext.ThisSubBlock{96}()) == ext.ThisWarp()
+    @test DataLayouts.partition(ext.ThisSubBlock{96}()) isa ext.ThisWarp
     @test DataLayouts.is_subscope(ext.ThisSubBlock{96}(), ext.ThisKernel())
     @test ext.warps_to_threads(ext.ThisSubBlock{96}()) == ext.ThisSubBlock{4}()
 end
