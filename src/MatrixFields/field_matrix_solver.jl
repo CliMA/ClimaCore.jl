@@ -184,7 +184,7 @@ NVTX.@annotate function field_matrix_solve!(
             # saves more time than spills cost.
             DataLayouts.foreach_slice_with_options(
                 nothing,
-                Val(80),
+                Val(64),
                 nothing,
                 column,
                 f,
