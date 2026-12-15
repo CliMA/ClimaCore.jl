@@ -4,6 +4,40 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] `Operators.Stencil{d, u}` gives at every point a
+  `BandMatrixRow` of its argument's values at offsets `d` to `u`, padded beyond the ends
+  of the column by `Extrapolate` or `SetValue` (`NaN`s by default). Every finite
+  difference operator and product of matrix fields is evaluated as `Stencil`s and
+  pointwise functions, and linear operators are defined by their coefficient rows.
+- ![][badge-🔥behavioralΔ] Finite difference operators apply their arithmetic to the rows of
+  a field of `BandMatrixRow`s, except for gradients and divergences, which take adjoints of
+  values and throw an error. They multiplied it by their operator matrices or threw an error.
+- ![][badge-✨feature/enhancement] `SetValue` accepts a function of the type of the values
+  that it replaces, like `zero`.
+- ![][badge-🔥behavioralΔ] Values change by roundoff at the `SetValue` boundary faces of
+  `DivergenceC2F` and `CurlC2F`, and at the faces next to the ends of
+  `Upwind3rdOrderBiasedProductC2F`.
+- ![][badge-🔥behavioralΔ] With `Extrapolate`, `WeightedInterpolateC2F` is `NaN` at a
+  boundary face whose cell weight is 0 or not finite.
+- ![][badge-🔥behavioralΔ] `Upwind3rdOrderFaceIncrementC2F` applies its three-cell
+  formula at every face, with ghost cells padded by `Extrapolate`. Its boundary faces are
+  no longer 0, and next to them its values are unchanged on uniform grids and
+  second-order accurate on stretched grids.
+- `DivergenceF2C` with `Extrapolate` (`Outflow`) is deprecated.
+- ![][badge-🐛bugfix] On vertically periodic columns, `CenterDifferenceC2F`,
+  `FaceCourantC2F` and `Upwind3rdOrderFaceIncrementC2F` read across the seam instead of
+  returning 0 next to it.
+- ![][badge-🐛bugfix] Advection of a whole-space field by a column velocity (with the
+  nonlinear advection operators, or `UpwindBiasedProductC2F` with `SetValue`) gives a
+  whole-space result.
+- ![][badge-🐛bugfix] On columns with one cell, the `Extrapolate` paddings of the
+  nonlinear advection operators no longer overflow, a top condition whose value is a
+  field takes the field's last value, and the `SetValue` matrices of `GradientF2C` and
+  `DivergenceF2C` are zero.
+- ![][badge-🐛bugfix] Storing a NamedTuple or Tuple whose names or length differ from
+  the field's element type throws a `MethodError` instead of converting its entries by
+  position.
+
 v1.2.1
 -------
 

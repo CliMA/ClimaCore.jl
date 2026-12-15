@@ -4,7 +4,6 @@ import ..Utilities:
     unionall_type,
     AutoBroadcaster,
     nested_broadcast,
-    nested_broadcast_result_type,
     add_auto_broadcasters
 
 const AllFiniteDifferenceSpace = Union{
@@ -71,30 +70,33 @@ Base.@propagate_inbounds Geometry.LocalGeometry(space::AllFiniteDifferenceSpace,
 
 Supertype for the boundary conditions of the vertical (column)
 [`FiniteDifferenceOperator`](@ref)s, e.g. [`SetValue`](@ref) and
-[`Extrapolate`](@ref). Subtypes should define:
-
-  - [`boundary_width`](@ref)
-  - [`stencil_left_boundary`](@ref)
-  - [`stencil_right_boundary`](@ref)
+[`Extrapolate`](@ref).
 """
 abstract type VerticalBoundaryCondition <: AbstractBoundaryCondition end
 
+# x with first as its first field (the bcs of an operator or the value of a condition).
+@inline with_first_field(x, first) = unionall_type(typeof(x))(
+    first,
+    ntuple(n -> getfield(x, n + 1), Val(fieldcount(typeof(x)) - 1))...,
+)
+
 Adapt.adapt_structure(to, bc::VerticalBoundaryCondition) =
-    hasfield(typeof(bc), :val) ? unionall_type(typeof(bc))(Adapt.adapt(to, bc.val)) : bc
+    hasfield(typeof(bc), :val) ? with_first_field(bc, Adapt.adapt(to, bc.val)) : bc
 
 Base.@propagate_inbounds column(bc::VerticalBoundaryCondition, inds...) =
     hasfield(typeof(bc), :val) && bc.val isa MaybeLazyField ?
-    unionall_type(typeof(bc))(
+    with_first_field(
+        bc,
         column(bc.val, Fields.arg_slice_indices(column, bc.val, inds)...),
     ) : bc
 
 has_mutable_registers(bc::VerticalBoundaryCondition) =
     hasfield(typeof(bc), :val) && has_mutable_registers(bc.val)
 @inline freeze_registers(bc::VerticalBoundaryCondition) =
-    has_mutable_registers(bc) ? unionall_type(typeof(bc))(freeze_registers(bc.val)) : bc
+    has_mutable_registers(bc) ? with_first_field(bc, freeze_registers(bc.val)) : bc
 
 promote_bc(bc::VerticalBoundaryCondition, ::Type{FT}) where {FT} =
-    hasfield(typeof(bc), :val) ? unionall_type(typeof(bc))(promote_val(bc.val, FT)) : bc
+    hasfield(typeof(bc), :val) ? with_first_field(bc, promote_val(bc.val, FT)) : bc
 
 promote_val(val, _) = val
 # Plain numbers take the type of the space, but other values (e.g., Duals) are kept.
@@ -103,35 +105,11 @@ promote_val(val::AbstractArray{<:Union{Integer, AbstractFloat}}, ::Type{FT}) whe
     map(x -> FT(x), val)
 
 """
-    NullBoundaryCondition()
-
-Placeholder boundary condition, used when no other boundary condition is given.
-
-Wherever an operator needs a boundary row for this condition (that is, wherever
-[`boundary_width`](@ref) is nonzero for it), the result produced there is `NaN`,
-which flags the missing boundary condition. This holds on every evaluation path:
-an operator that is rewritten into an operator matrix multiply gets a `NaN`
-boundary row (see `MatrixFields`), and any other operator goes through
-[`stencil_left_boundary`](@ref) / [`stencil_right_boundary`](@ref), which
-produce `NaN` directly.
-
-The advection operators never use this condition: when they are given no
-boundary conditions, [`Extrapolate{0}`](@ref Extrapolate) is added to their
-`bcs` by default, and a boundary whose name has no entry in `bcs` also falls
-back to `Extrapolate{0}` (see [`AdvectionOperator`](@ref)).
-
-Where `boundary_width` is zero the interior stencil applies instead, so the same
-operator can give `NaN` at one boundary and an ordinary value at the other. To
-obtain a meaningful boundary value, give the operator a boundary condition, or
-overwrite the boundary afterwards with a [`SetBoundaryOperator`](@ref).
-"""
-struct NullBoundaryCondition <: VerticalBoundaryCondition end
-
-"""
     SetValue(val)
 
-Set the value at the boundary to be `val`. In the case of gradient operators,
-this sets the input value from which the gradient is computed.
+Set the value at the boundary to be `val`, which can also be a function of the type of the
+values that it replaces (e.g., `zero`). In the case of gradient operators, this sets the
+input value from which the gradient is computed.
 """
 struct SetValue{S} <: VerticalBoundaryCondition
     val::S
@@ -169,14 +147,10 @@ end
     Extrapolate{N}()
     Extrapolate(N = 0)
 
-Evaluate the same stencil as the interior, but pad each ghost point the stencil
-reaches with a value extrapolated (with an order-`N` polynomial) from the
-`N + 1` closest interior points. Only `0 <= N <= 2` is supported.
-
-If a stencil at a face `i` is a function of the values at
-`x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2]`, then at the face `i = 3/2` the single
-ghost point `x[0]` is padded with the weighted sum of the interior points
-`x[1], x[2], x[3]`, with the following weights:
+Evaluate the same stencil as the interior, padding every ghost point that it reaches with
+one value extrapolated by a polynomial of order `N` (`0 <= N <= 2`) from the `N + 1`
+interior points closest to the boundary. For example, a stencil of
+`x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2]` at the face `i = 3/2` pads `x[0]` with
 
 | N | x[1] | x[2] | x[3] |
 |:- |:---- |:---- |:---- |
@@ -184,22 +158,8 @@ ghost point `x[0]` is padded with the weighted sum of the interior points
 | 1 | 2    | -1   | 0    |
 | 2 | 3    | -3   | 1    |
 
-Only the interior points that the stencil can reach are available for the
-extrapolation, and if a ghost point requires more interior points than are
-available, `N` is reduced until the ghost point can be extrapolated with the
-available interior points. For example, if `N = 2` and the stencil above is
-evaluated at the boundary face `i = 1/2`, only the 2 interior points
-`x[1], x[2]` are available, so both ghost points are padded with the `N = 1`
-extrapolation:
-
-```
-x[-1] = x[0] = 2 * x[1] - x[2]
-```
-
-Every ghost point of a stencil is padded with the same extrapolated value: the
-extrapolation continues the field along the third coordinate line
-with a single boundary value, rather than evaluating the extrapolating
-polynomial at each ghost point's own position.
+`N` is reduced to fit the interior points that the stencil reaches: at the face `i = 1/2`,
+`N = 2` pads `x[-1] = x[0] = 2 * x[1] - x[2]`.
 """
 struct Extrapolate{N} <: VerticalBoundaryCondition
     function Extrapolate{N}() where {N}
@@ -213,49 +173,15 @@ Extrapolate(N::Integer = 0) = Extrapolate{N}()
 """
     Outflow(; order = 0)
 
-Construct the outflow (zero-normal-gradient family) boundary condition, which is
-[`Extrapolate{order}()`](@ref Extrapolate), so it is accepted wherever
-`Extrapolate` is. On the finite-difference advection operators it pads the
-ghost points the interior stencil reaches with an order-`order` extrapolation
-from the interior; near a boundary the order is reduced when fewer than
-`order + 1` interior points are in range, as documented for
-[`Extrapolate`](@ref). `Outflow()` is the zero-order (constant-value) closure.
+The outflow (zero-normal-gradient family) boundary condition,
+[`Extrapolate{order}()`](@ref Extrapolate).
 """
 Outflow(; order = 0) = Extrapolate{order}()
 
-"""
-    extrapolate_weights(bc::Extrapolate{N}, navailable, FT)
-
-Return the weights of the `navailable` closest interior points in the ghost-point
-extrapolation of `bc`, as a tuple of 3 numbers of type `FT` ordered from the closest
-interior point outwards (with trailing zeros when fewer than 3 points are used), at an
-order reduced to `navailable - 1` when fewer than `N + 1` interior points are available.
-"""
-function extrapolate_weights(
-    ::Extrapolate{N},
-    navailable::Integer,
-    ::Type{FT},
-) where {N, FT}
-    # Floats are chosen in each branch: LLVM narrows a run-time choice between 0 and -1 to
-    # `sitofp i1`, which LLVM 15's NVPTX backend (Julia 1.10) converts to 1.0, not -1.0.
-    n = min(N, navailable - 1)
-    return n == 0 ? (FT(1), FT(0), FT(0)) :
-           n == 1 ? (FT(2), FT(-1), FT(0)) : (FT(3), FT(-3), FT(1))
-end
-
-# Callable ghost-point reconstruction interface (see AdvectionOperator): the
-# arguments are the interior points available to the extrapolation, ordered
-# from the one closest to the boundary outwards, and the result is the value
-# shared by every ghost point the stencil reaches. The extrapolation order is
-# reduced when fewer than N + 1 interior points are given; dispatching on the
-# reduced order keeps the zero-weight terms out of the computation (see
-# `extrapolate_weights` for the weights themselves). The reconstruction of a
-# tuple-valued field applies componentwise, through the AutoBroadcaster
-# arithmetic. The result must have the same type as the inputs (which are
-# already AutoBroadcasters for tuple-valued fields, wrapped when broadcasted), so
-# the wrappers are not dropped here: `advection_ghost_values` substitutes the
-# result for a subset of the clamped stencil values, and a type mismatch
-# between the two makes the stencil evaluation dynamically dispatched.
+# The value of every ghost point, extrapolated from the interior points given (outwards from
+# the boundary) with the order reduced to fit them. It keeps the type of the inputs
+# (AutoBroadcasters for tuple-valued fields), since a Stencil substitutes it for some of its
+# values, and a type mismatch would dispatch dynamically.
 @inline (::Extrapolate{N})(x₁, x₂) where {N} =
     extrapolate_ghost_value(Val(min(N, 1)), x₁, x₂, x₂)
 @inline (::Extrapolate{N})(x₁, x₂, x₃) where {N} =
@@ -269,36 +195,25 @@ end
     3 * (add_auto_broadcasters(x₁) - add_auto_broadcasters(x₂)) +
     add_auto_broadcasters(x₃)
 
-abstract type BoundaryWindow{name} end
-struct LeftBoundaryWindow{name} <: BoundaryWindow{name} end
-struct RightBoundaryWindow{name} <: BoundaryWindow{name} end
-
-@inline left_boundary_window(space) = LeftBoundaryWindow{Spaces.left_boundary_name(space)}()
-@inline right_boundary_window(space) =
-    RightBoundaryWindow{Spaces.right_boundary_name(space)}()
-
 """
     FiniteDifferenceOperator
 
 Supertype of the finite difference operators, which act along the vertical
-(column) direction. Subtypes define:
-
-  - [`return_eltype`](@ref)
-  - [`return_space`](@ref)
-  - [`stencil_interior_width`](@ref)
-  - [`stencil_interior`](@ref)
-
-See also [`VerticalBoundaryCondition`](@ref) for how to define the boundaries.
+(column) direction. Subtypes define [`return_space`](@ref) and lower their broadcasts to
+pointwise functions of [`Stencil`](@ref)s of their arguments.
 """
 abstract type FiniteDifferenceOperator <: AbstractOperator end
 
 @inline function map_bcs(f::F, op) where {F}
     hasfield(typeof(op), :bcs) || return op
     @assert Base.fieldindex(typeof(op), :bcs) == 1
-    return unionall_type(typeof(op))(
-        f(op.bcs),
-        ntuple(n -> getfield(op, n + 1), Val(fieldcount(typeof(op)) - 1))...,
-    )
+    return with_first_field(op, f(op.bcs))
+end
+
+# The boundary conditions bc in bcs for which f(bc) is true.
+function filter_bcs(f::F, bcs::NamedTuple) where {F}
+    kept = unrolled_filter(name -> f(bcs[name]), keys(bcs))
+    return NamedTuple{kept}(unrolled_map(name -> bcs[name], kept))
 end
 
 Adapt.adapt_structure(to, op::FiniteDifferenceOperator) =
@@ -322,24 +237,8 @@ has_mutable_registers(op::FiniteDifferenceOperator) =
 @inline freeze_registers(op::FiniteDifferenceOperator) =
     has_mutable_registers(op) ? map_bcs(bcs -> unrolled_map(freeze_registers, bcs), op) : op
 
-get_boundary(op::FiniteDifferenceOperator, ::BoundaryWindow{name}) where {name} =
-    hasfield(typeof(op.bcs), name) ? getfield(op.bcs, name) : NullBoundaryCondition()
-
 @inline promote_bcs(op::FiniteDifferenceOperator, ::Type{FT}) where {FT} =
     map_bcs(bcs -> unrolled_map(Base.Fix2(promote_bc, FT), bcs), op)
-
-"""
-    boundary_width(op::FiniteDifferenceOperator, bc::VerticalBoundaryCondition, args...)
-
-Return the width of a boundary condition `bc` on an operator `op`: the number
-of locations at which a modified stencil is used.
-"""
-boundary_width(::FiniteDifferenceOperator, bc::NullBoundaryCondition, args...) = 0
-boundary_width(::FiniteDifferenceOperator, bc::SetValue, args...) = 1
-boundary_width(::FiniteDifferenceOperator, bc::SetGradient, args...) = 1
-boundary_width(::FiniteDifferenceOperator, bc::SetDivergence, args...) = 1
-boundary_width(::FiniteDifferenceOperator, bc::SetCurl, args...) = 1
-boundary_width(::FiniteDifferenceOperator, bc::Extrapolate{N}, args...) where {N} = N + 1
 
 struct StencilStyle <: OperatorStyle end
 
@@ -349,159 +248,16 @@ slice_operator(::StencilStyle) = column
 const StencilBroadcasted{F} = Broadcast.Broadcasted{StencilStyle, <:Any, F}
 const StencilOperatorBroadcasted{Op <: FiniteDifferenceOperator} = StencilBroadcasted{Op}
 
-"""
-    stencil_interior_width(::Op, args...)
-
-Return the width of the interior stencil for the operator `Op` with the given
-arguments, as a tuple of 2-tuples: each 2-tuple holds the lower and upper bounds
-of the index offsets of the stencil for the corresponding argument.
-
-# Examples
-
-```julia
-stencil_interior_width(::Op, arg1, arg2) = ((-half, 1 + half), (0, 0))
-```
-
-implies that at index `i`, the stencil accesses `arg1` at `i - half`, `i + half`
-and `i + 1 + half`, and `arg2` at index `i`.
-"""
-function stencil_interior_width end
-
-"""
-    stencil_interior(::Op, space, idx, args...)
-
-Return the value of the interior stencil of the operator `Op` at vertical index
-`idx` of the column `space`; `args` are the input arguments.
-"""
-function stencil_interior end
-
-"""
-    stencil_left_boundary(op, bc, space, idx, args...)
-
-Return the result of the stencil operator `op` at vertical index `idx` of the column `space`
-near the left boundary, with boundary condition `bc`. For operators that cannot be evaluated
-without a boundary condition, a `NullBoundaryCondition` generates `NaN` values here.
-
-Operators that are rewritten into an operator matrix multiply do not reach this
-method: their boundary rows come from `MatrixFields` instead, where a
-`NullBoundaryCondition` row is filled with `NaN`s, so the boundary output is
-`NaN` there as well.
-"""
-stencil_left_boundary(op, ::NullBoundaryCondition, space, _, args...) =
-    new(return_eltype(op, args...)) * Spaces.undertype(space)(NaN)
-
-"""
-    stencil_right_boundary(op, bc, space, idx, args...)
-
-Like [`stencil_left_boundary`](@ref), near the right boundary.
-"""
-stencil_right_boundary(op, ::NullBoundaryCondition, space, _, args...) =
-    new(return_eltype(op, args...)) * Spaces.undertype(space)(NaN)
-
-# Widths of the boundary windows, which only depend on argument types: a column ends as far
-# from the other staggering's end as it starts from its start (faces have one more point).
-@inline function left_window_width(space, op, bc, args...)
-    stencil_width = unrolled_maximum(stencil_interior_width(op, args...)) do (lo, _)
-        first_index(space, left_idx(space) + lo) - lo - left_idx(space)
-    end
-    return max(boundary_width(op, bc, args...), stencil_width)
-end
-@inline function right_window_width(space, op, bc, args...)
-    stencil_width = unrolled_maximum(stencil_interior_width(op, args...)) do (_, hi)
-        hi + first_index(space, left_idx(space) + hi) - left_idx(space)
-    end
-    return max(boundary_width(op, bc, args...), stencil_width)
-end
-
-# The constant width is tested first, so an empty window never branches on the distance.
-@inline in_window(distance, width) = width > 0 && distance < width
-
-@inline function should_call_left_boundary(idx, space, op, args...)
-    Topologies.isperiodic(space) && return false
-    bc = get_boundary(op, left_boundary_window(space))
-    return in_window(idx - left_idx(space), left_window_width(space, op, bc, args...))
-end
-
-@inline function should_call_right_boundary(idx, space, op, args...)
-    Topologies.isperiodic(space) && return false
-    bc = get_boundary(op, right_boundary_window(space))
-    return in_window(right_idx(space) - idx, right_window_width(space, op, bc, args...))
-end
-
-@inline function level_index(space, idx)
-    v = idx isa PlusHalf ? idx + half : idx
-    return Topologies.isperiodic(space) ? mod1(v, right_center_boundary_idx(space)) : v
-end
-
-@inline first_index(space, idx) =
-    idx isa PlusHalf ? left_face_boundary_idx(space) : left_center_boundary_idx(space)
-@inline last_index(space, idx) =
-    idx isa PlusHalf ? right_face_boundary_idx(space) : right_center_boundary_idx(space)
-
-# Whether idx is in the column, and the closest index that is in the column.
-# Used to implement operators without thread divergence on GPUs (e.g., advection stencils
-# and band matrix products), so that even out-of-bounds threads in a synchronized scope
-# can read from valid indices.
-@inline is_valid_column_index(space, idx) =
-    Topologies.isperiodic(space) || first_index(space, idx) <= idx <= last_index(space, idx)
-@inline clamped_column_index(space, idx) =
-    Topologies.isperiodic(space) ? idx :
-    clamp(idx, first_index(space, idx), last_index(space, idx))
-
-# Numbers of the points of a stencil at offsets ld:ud from idx beyond the ends of the column
-# (ghost points), zero at compile time on a side that the stencil never reaches.
-@inline function ghost_counts(space, idx, ld, ud)
-    Topologies.isperiodic(space) && return (0, 0)
-    (max_left, max_right) = max_ghost_counts(space, idx, ld, ud)
-    return (
-        max_left > 0 ? max(max_left - (idx - first_index(space, idx)), 0) : 0,
-        max_right > 0 ? max(max_right - (last_index(space, idx) - idx), 0) : 0,
-    )
-end
-@inline function max_ghost_counts(space, idx, ld, ud)
-    offset = first_index(space, idx + ld) - first_index(space, idx)
-    return (offset - ld, ud + offset)
-end
-
-"""
-    fuses_into_stencils(op)
-
-Whether the operator `op` can be evaluated wherever another stencil reads its result, as it
-only reads its arguments at that point (or values not computed in the column).
-"""
-fuses_into_stencils(::FiniteDifferenceOperator) = false
-
-"""
-    reads_neighbors(op, args...)
-
-Return a tuple with `Val(true)` for each argument that the stencil of `op` reads at points
-other than the one it evaluates and `Val(false)` for the others; by default, every argument
-is read at neighboring points unless `op` [`fuses_into_stencils`](@ref).
-"""
-reads_neighbors(op, args...) = unrolled_map(Returns(Val(!fuses_into_stencils(op))), args)
-
-"""
-    reads_without_branching(op)
-
-Whether the stencil of `op` reads its arguments at neighboring points without branching on
-the point (e.g., at clamped indices, replacing out-of-range values afterwards), so its cached
-arguments can stay in registers where supported (see [`cached_arg`](@ref)).
-"""
-reads_without_branching(_) = false
-
-# How an operator reads each of its arguments: at the point it evaluates (Val(false)), at
-# neighboring points (Val(true)), or at neighboring points without branching (Val(:branch_free)).
-arg_reads(bc::StencilOperatorBroadcasted) =
-    unrolled_map(reads_neighbors(bc.f, bc.args...)) do reads
-        reads isa Val{true} && reads_without_branching(bc.f) ? Val(:branch_free) : reads
-    end
-arg_reads(bc) = unrolled_map(Returns(Val(false)), bc.args)
+# How an expression reads each of its arguments: at the point it evaluates (Val(false)), or
+# at neighboring points (Val(true)), as a Stencil does.
+arg_neighbor_reads(bc) = unrolled_map(Returns(Val(false)), bc.args)
 reads_neighbor(reads) = !(reads isa Val{false})
 
+# Whether an expression has operators that read their arguments at other points than theirs.
 has_stencils(arg) = false
-has_stencils(bc::StencilBroadcasted) = unrolled_any(has_stencils, bc.args)
-has_stencils(bc::StencilOperatorBroadcasted) =
-    !fuses_into_stencils(bc.f) || unrolled_any(has_stencils, bc.args)
+has_stencils(bc::StencilBroadcasted) =
+    bc.f isa FiniteDifferenceOperator && !(bc.f isa SetBoundaryOperator) ||
+    unrolled_any(has_stencils, bc.args)
 
 # Whether a broadcast passes through its only argument's value (like adjoint), except maybe
 # at boundaries; it is read from a cache of that argument, so cached values share a type.
@@ -513,47 +269,47 @@ passes_through(bc::Broadcast.Broadcasted) =
     recomputable(arg)
 
 Whether an argument read at neighboring points is cheaper to recompute at every read than
-to cache (see `stencil_arg`): a pointwise expression of at most `MAX_RECOMPUTED_DEPTH`
-nested [`recomputable_node`](@ref) broadcasts over constants and thread-readable `Field`s,
-or an application of a [`recomputable_operator`](@ref).
+to cache (see `stencil_arg`): a [`Stencil`](@ref) (a cached Stencil would take as many
+buffer reads per point and more memory), an expression that reads no values but local
+geometry (like the rows of most operator matrices; see `MatrixFields`), or a pointwise
+expression of at most `MAX_RECOMPUTED_DEPTH` nested broadcasts over constants and
+thread-readable `Field`s, without projections that read the local geometry (`ProjectForMul`,
+which costs more than a buffer read).
 """
-recomputable(arg) = recomputable(arg, Val(MAX_RECOMPUTED_DEPTH))
+recomputable(arg) =
+    !reads_values(typeof(arg)) || recomputable(arg, Val(MAX_RECOMPUTED_DEPTH))
 recomputable(_, _) = true
 recomputable(field::Field, _) = !DataLayouts.stored_in_registers(Fields.field_values(field))
 recomputable(::LazyField, _) = false
 recomputable(bc::Fields.PointwiseBroadcasted, ::Val{depth}) where {depth} =
     depth > 0 &&
-    recomputable_node(bc.f) &&
+    !(bc.f isa ProjectForMul) &&
     unrolled_all(arg -> recomputable(arg, Val(depth - 1)), bc.args)
-recomputable(bc::StencilOperatorBroadcasted, _) = recomputable_operator(bc.f)
+recomputable(bc::StencilOperatorBroadcasted, _) = bc.f isa Stencil
 const MAX_RECOMPUTED_DEPTH = 2
 
-"""
-    recomputable_operator(op)
+# Whether f is true for any type in the tuple type A (like the argument types of a
+# broadcast), by a recursion through types, so that the check folds where it is used.
+any_type(_, ::Type{Tuple{}}) = false
+any_type(f::F, ::Type{A}) where {F, A <: Tuple} =
+    f(Base.tuple_type_head(A)) || any_type(f, Base.tuple_type_tail(A))
 
-Whether an application of `op` can be [`recomputable`](@ref), as when it reads no values
-(like interpolation matrices, whose rows only depend on the float type).
-"""
-recomputable_operator(_) = false
-
-"""
-    recomputable_node(f)
-
-Whether a pointwise broadcast of `f` can be [`recomputable`](@ref): `true` by default, and
-`false` for functions that cost more than a buffer read, like `MatrixFields.ProjectForMul`.
-"""
-recomputable_node(_) = true
+# Whether an expression of type T reads values other than local geometry.
+reads_values(::Type) = false
+reads_values(::Type{F}) where {F <: Field} = !(eltype(F) <: Geometry.LocalGeometry)
+reads_values(::Type{<:Broadcast.Broadcasted{<:Any, <:Any, <:Any, A}}) where {A} =
+    any_type(reads_values, A)
 
 # Whether an argument read at neighboring points is cached when buffers are shared. A Field
 # in registers always is, since registers only hold the values at the points of their own
 # threads. A lazy expression, or an operator evaluated where it is read, is cached if its
-# buffer fits (and fits after the buffers before it; see neighbor_arg), and is otherwise
+# buffer fits (and fits after the buffers before it; see stencil_arg), and is otherwise
 # recomputed at every read (e.g., on very tall columns), while the Fields in registers that
 # it reads are cached on their own (see caches_at_neighbors).
-caches_values(arg) =
+is_cached_arg(arg) =
+    passes_through(arg) ? is_cached_arg(arg.args[1]) :
     is_cached(arg) && !recomputable(arg) &&
     (arg isa Field || fits_buffers(arg, cached_bytes))
-is_cached_arg(arg) = passes_through(arg) ? is_cached_arg(arg.args[1]) : caches_values(arg)
 
 # Whether reading an argument at neighboring points caches any values: its own, or those of
 # the arguments of an expression that is recomputed, which are read at neighboring points too.
@@ -561,38 +317,36 @@ caches_at_neighbors(arg) =
     is_cached_arg(arg) ||
     arg isa LazyField && unrolled_any(caches_at_neighbors, arg.args)
 
+# A Stencil read at its point is evaluated in its reader's pass, and its reader caches what
+# it caches: the reader and such Stencils form a caching group, which takes the place of an
+# operator in every caching decision (operators are groups without Stencils).
+member(arg) = arg isa StencilBroadcasted && arg.f isa Stencil
+
 caches_args(bc) =
     !has_private_buffers(bc) &&
-    unrolled_any(identity, unrolled_map(bc.args, arg_reads(bc)) do arg, reads
-        reads_neighbor(reads) && caches_at_neighbors(arg)
-    end)
+    unrolled_any(
+        identity,
+        unrolled_map(bc.args, arg_neighbor_reads(bc)) do arg, reads
+            reads_neighbor(reads) ? caches_at_neighbors(arg) :
+            member(arg) && caches_args(arg)
+        end,
+    )
 
-# How each argument of an expression is read where the expression is read with reads: at
-# neighboring points if the expression is, without branching if neither the expression nor
-# its reader branches (pointwise expressions never do).
-nested_reads(::Val{false}, bc) = arg_reads(bc)
-nested_reads(reads, bc) =
-    unrolled_map(arg_reads(bc)) do arg_reads
-        reads isa Val{:branch_free} && (
-            arg_reads isa Val{:branch_free} || !(bc isa StencilOperatorBroadcasted)
-        ) ? Val(:branch_free) : Val(true)
-    end
+# How each argument of an expression is read where the expression is read with reads (at
+# neighboring points if the expression is).
+nested_reads(::Val{false}, bc) = arg_neighbor_reads(bc)
+nested_reads(::Val{true}, bc) = unrolled_map(Returns(Val(true)), bc.args)
 
-# Bytes of the buffer that caches an argument read with reads (see cached_values).
-neighbor_cached_bytes(arg, reads) =
-    caches_in_registers(
-        DataLayouts.DataScope(arg),
-        arg,
-        Val(reads isa Val{:branch_free}),
-    ) ? 0 : single_field_buffer_bytes(arg)
-
-# Whether an operator is evaluated where its result is read, not over a column: with private
-# buffers, if its arguments have no stencils (recomputed per read); otherwise, if it caches
-# no arguments (one that does is applied on its own before the pass that reads it, so that
-# its cached arguments are retired before the pass allocates any buffers).
+# Whether an operator or caching group is evaluated where its result is read, not over a
+# column: with private buffers, if its arguments (a group's Stencils' arguments) have no
+# stencils (recomputed per read); otherwise, if it caches no arguments (one that does is
+# applied on its own before the pass that reads it, so that its cached arguments are retired
+# before the pass allocates any buffers).
 is_fused(bc) =
-    has_private_buffers(bc) ?
-    fuses_into_stencils(bc.f) || !unrolled_any(has_stencils, bc.args) : !caches_args(bc)
+    !has_private_buffers(bc) ? !caches_args(bc) :
+    bc isa StencilOperatorBroadcasted ?
+    bc.f isa SetBoundaryOperator || !unrolled_any(has_stencils, bc.args) :
+    !unrolled_any(arg -> member(arg) && unrolled_any(has_stencils, arg.args), bc.args)
 
 fused_stencil(bc, reads = Val(false)) = Broadcast.Broadcasted(
     bc.style,
@@ -601,98 +355,91 @@ fused_stencil(bc, reads = Val(false)) = Broadcast.Broadcasted(
     bc.axes,
 )
 
-# An operator argument that is read with reads (see arg_reads). An operator read at
-# neighboring points stays lazy even when it caches arguments, so that the pass reading it
-# decides whether to cache its result after the buffers before it or to recompute it (see
-# neighbor_arg and applied_arg).
-@noconsts operator_arg(bc::StencilBroadcasted, reads = Val(false)) =
-    rebroadcasted(bc, unrolled_map(operator_arg, bc.args, nested_reads(reads, bc)))
-@noconsts operator_arg(bc::StencilOperatorBroadcasted, reads = Val(false)) =
-    is_fused(bc) || reads_neighbor(reads) ? fused_stencil(bc, reads) : apply_operators(bc)
+# An operator argument that is read with reads (see arg_neighbor_reads). An operator or caching group
+# read at neighboring points stays lazy even when it caches arguments, so that the pass
+# reading it decides whether to cache its result after the buffers before it or to recompute
+# it (see stencil_arg and applied_arg). A rebuilt pointwise expression keeps its space, since
+# the spaces of a slice's arguments need not be comparable (see Fields.shared_space).
+@noconsts function operator_arg(bc::StencilBroadcasted, reads = Val(false))
+    reads_neighbor(reads) || member(bc) || is_fused(bc) || return apply_operators(bc)
+    bc isa StencilOperatorBroadcasted && return fused_stencil(bc, reads)
+    args = unrolled_map(operator_arg, bc.args, nested_reads(reads, bc))
+    bc′ = Broadcast.broadcasted(bc.f, args...)
+    return Broadcast.Broadcasted(bc′.style, bc′.f, bc′.args, bc.axes)
+end
 
 # A pointwise expression over stencil operators is evaluated in one pass, which
 # also evaluates the operators that it reads at the same point, as long as at most
 # one of them caches its arguments. An operator is instead applied on its own (see
 # operator_arg) if it caches arguments when other operators do too.
-caching_fusion(bc) = Val(num_caching_operators(bc) <= 1)
-pointwise_stencil(bc, fuse_caching) = Broadcast.Broadcasted(
+pointwise_stencil(bc, fuse = Val(num_caching_operators(bc) <= 1)) = Broadcast.Broadcasted(
     bc.style,
     bc.f,
     unrolled_map(bc.args, pass_reads(bc)) do arg, reads
-        reads isa Val{:same_pass} ? pointwise_arg(arg, fuse_caching) :
-        operator_arg(arg, reads)
+        reads isa Val{:same_pass} ? pointwise_arg(arg, fuse) : operator_arg(arg, reads)
     end,
     bc.axes,
 )
-# How each argument is read (see arg_reads), or Val(:same_pass) if it is evaluated in the
-# pass that reads it (two tuples, since unrolled_map widens over more).
-pass_reads(bc) =
-    unrolled_map(in_pass(bc), arg_reads(bc)) do same_pass, reads
-        same_pass isa Val{true} ? Val(:same_pass) : reads
-    end
+
+# How each argument is read (see arg_neighbor_reads), or Val(:same_pass) if it is evaluated in the
+# pass that reads it, as are those that operators read at their points with shared buffers.
+pass_reads(bc) = unrolled_map(Returns(Val(:same_pass)), bc.args)
+pass_reads(bc::StencilOperatorBroadcasted) =
+    has_private_buffers(bc) ? arg_neighbor_reads(bc) :
+    unrolled_map(
+        reads -> reads isa Val{false} ? Val(:same_pass) : reads,
+        arg_neighbor_reads(bc),
+    )
 @noconsts pointwise_arg(arg, _) = operator_arg(arg)
 @noconsts pointwise_arg(bc::StencilBroadcasted, fuse_caching) =
-    pointwise_stencil(bc, fuse_caching)
-@noconsts pointwise_arg(bc::StencilOperatorBroadcasted, fuse_caching) =
-    fuse_caching isa Val{true} || !caches_args(bc) ? pointwise_stencil(bc, fuse_caching) :
-    apply_operators(bc)
-in_pass(bc) = unrolled_map(Returns(Val(true)), bc.args)
-in_pass(bc::StencilOperatorBroadcasted) =
-    has_private_buffers(bc) ? unrolled_map(Returns(Val(false)), bc.args) :
-    unrolled_map(reads -> Val(reads isa Val{false}), arg_reads(bc))
+    member(bc) || fuse_caching isa Val{true} || !caches_args(bc) ?
+    pointwise_stencil(bc, fuse_caching) : apply_operators(bc)
 num_caching_operators(_) = 0
 num_caching_operators(bc::StencilBroadcasted) =
-    Int(caches_args(bc)) + unrolled_sum(unrolled_map(bc.args, in_pass(bc)) do arg, same_pass
-        same_pass isa Val{true} ? num_caching_operators(arg) : 0
-    end)
+    Int(caches_args(bc)) + unrolled_sum(
+        unrolled_map(bc.args, pass_reads(bc)) do arg, reads
+            reads isa Val{:same_pass} && !member(arg) ? num_caching_operators(arg) : 0
+        end,
+    )
 
 # On GPUs, every operator in a pass allocates a shared buffer per cached argument, placed
 # after the buffers before it (see stencil_args), and an argument that does not fit after
 # them is recomputed instead. So a finite difference expression always fits in its scope,
-# except for Fields in registers (see caches_values), which fail to compile when they do not.
+# except for Fields in registers (see is_cached_arg), which fail to compile when they do not.
 buffer_bytes(::StencilOperatorBroadcasted) = 0
 
 # Whether a pass over a stencil expression allocates any shared buffer (see
-# uses_shared_buffers), following stencil_arg and neighbor_arg: an argument read at
-# neighboring points is cached in a buffer when it caches values that are not kept in
-# registers and its buffer fits at the start of the pass's memory (an argument placed after
-# others is allocated only if they are), or, when it is recomputed instead, if any of the
-# arguments it reads is; an argument applied on its own before it is cached (see
-# applied_arg) allocates the buffers of its own pass.
+# uses_shared_buffers), following stencil_arg: an argument read at neighboring points is
+# cached in a buffer when it caches values that are not kept in registers and its buffer fits
+# at the start of the pass's memory (an argument placed after others is allocated only if
+# they are), or, when it is recomputed instead, if any of the arguments it reads is; an
+# argument applied on its own before it is cached (see applied_arg) allocates the buffers of
+# its own pass.
 uses_shared_buffers(bc::StencilBroadcasted) = allocates_shared_buffer(bc, Val(false))
-# Any operator, not only finite difference ones, to resolve the ambiguity with the method for
-# OperatorBroadcasted.
-uses_shared_buffers(bc::StencilBroadcasted{<:AbstractOperator}) =
-    allocates_shared_buffer(bc, Val(false))
 allocates_shared_buffer(arg, reads) = false
 allocates_shared_buffer(arg::MaybeLazyField, reads) =
-    has_private_buffers(arg) ? false :
-    reads_neighbor(reads) ? neighbor_allocates_shared_buffer(arg, reads) :
-    arg isa StencilBroadcasted ?
-    unrolled_any(
-        identity,
-        unrolled_map(allocates_shared_buffer, arg.args, arg_reads(arg)),
-    ) :
-    false
-neighbor_allocates_shared_buffer(arg, reads) =
-    !caches_at_neighbors(arg) ? false :
-    passes_through(arg) ? neighbor_allocates_shared_buffer(arg.args[1], reads) :
-    caches_values(arg) && (arg isa Field || fits_after(arg, reads, Val(0))) ?
-    neighbor_cached_bytes(arg, reads) > 0 || allocates_shared_buffer(arg, Val(false)) :
-    arg isa LazyField ?
+    has_private_buffers(arg) || reads_neighbor(reads) && !caches_at_neighbors(arg) ? false :
+    reads_neighbor(reads) && passes_through(arg) ?
+    allocates_shared_buffer(arg.args[1], reads) :
+    reads_neighbor(reads) && is_cached_arg(arg) &&
+    (arg isa Field || fits_after(arg, Val(0))) ?
+    cached_bytes(arg) > 0 || allocates_shared_buffer(arg, Val(false)) :
+    (reads_neighbor(reads) ? arg isa LazyField : arg isa StencilBroadcasted) &&
     unrolled_any(
         identity,
         unrolled_map(allocates_shared_buffer, arg.args, nested_reads(reads, arg)),
-    ) : false
+    )
 
 # Whether a statement reads Fields that are not in registers at the points of other threads,
 # which can have written them in the statements of a slice loop before it: a Field read at
 # neighboring points, directly or through an expression recomputed where it is read (a cached
 # expression is evaluated at its own points, where its operators read their arguments), or a
 # single point that every thread reads, like a level of a column (see reads_shared_points).
+# Local geometry is never written in slice loops.
 reads_fields_at_neighbors(_, _) = false
 reads_fields_at_neighbors(field::Field, reads) =
-    reads_neighbor(reads) && !DataLayouts.stored_in_registers(Fields.field_values(field)) ||
+    reads_neighbor(reads) && !DataLayouts.stored_in_registers(Fields.field_values(field)) &&
+    !(eltype(field) <: Geometry.LocalGeometry) ||
     DataLayouts.reads_shared_points(Fields.field_values(field))
 reads_fields_at_neighbors(bc::LazyField, reads) =
     reads_fields_at_neighbors(bc.f, reads) || unrolled_any(
@@ -714,9 +461,9 @@ reads_fields_at_neighbors(op::FiniteDifferenceOperator, _) =
     end
 
 @drop_recursion_limits has_stencils, recomputable, is_cached_arg, caches_at_neighbors,
-reads_fields_at_neighbors, nested_reads, operator_arg, fused_stencil, pointwise_stencil,
-pointwise_arg, num_caching_operators, uses_shared_buffers, allocates_shared_buffer,
-neighbor_allocates_shared_buffer
+caches_args, is_fused, reads_fields_at_neighbors, nested_reads, operator_arg, fused_stencil,
+pointwise_stencil, pointwise_arg, num_caching_operators, uses_shared_buffers,
+allocates_shared_buffer, any_type, reads_values
 
 # Value of an argument or boundary value at idx, with newindex to handle
 # horizontal and point spaces. Implemented as a generated function for
@@ -747,42 +494,25 @@ end
 @inline @noconsts column_value(arg::Tuple{Any}, _, _) = add_auto_broadcasters(arg[1])
 @inline @noconsts column_value(arg, _, _) = add_auto_broadcasters(arg)
 
-# Value of a boundary condition at idx; a column-wide value is read at its end nearest idx.
-Base.@propagate_inbounds boundary_value(val, space, idx) = column_value(val, space, idx)
-Base.@propagate_inbounds boundary_value(val::MaybeLazyField, space, idx) =
-    val[Broadcast.newindex(val, idx == left_idx(space) ? 1 : num_values(val))]
-# Similarly, a stencil expression is evaluated at its own point nearest idx.
-Base.@propagate_inbounds function boundary_value(val::StencilBroadcasted, space, idx)
-    val_space = Fields.shared_space(val)
-    val_idx = idx == left_idx(space) ? left_idx(val_space) : right_idx(val_space)
-    return column_value(val, val_space, val_idx)
+# The values of an operator other than a Stencil are inferred at the first point of a column,
+# where they can have other types than in its interior (see stencil_value), as in a pointwise
+# broadcast (see Utilities.unsafe_eltype).
+function return_eltype(op::FiniteDifferenceOperator, args...)
+    space = return_space(op, args...)
+    idx = Spaces.staggering(space) isa Spaces.CellFace ? half : 1
+    return Core.Compiler.return_type(
+        stencil_value,
+        Tuple{typeof(op), typeof(space), typeof(idx), map(typeof, args)...},
+    )
 end
-num_values(val) = iszero(ndims(val)) ? 1 : size(val)[1]
 
-# Value of an operator application at idx; at an index in both boundary windows of a short
-# column, the left (bottom) condition takes precedence.
-Base.@propagate_inbounds @noconsts stencil_value(op, space, idx, args...) =
-    if should_call_left_boundary(idx, space, op, args...)
-        bc = get_boundary(op, left_boundary_window(space))
-        stencil_left_boundary(op, bc, space, idx, args...)
-    elseif should_call_right_boundary(idx, space, op, args...)
-        bc = get_boundary(op, right_boundary_window(space))
-        stencil_right_boundary(op, bc, space, idx, args...)
-    else
-        stencil_interior(op, space, idx, args...)
-    end
+apply_pointwise_operators(::StencilStyle, bc) = apply_stencil(pointwise_stencil(bc))
 
-@inline @noconsts apply_operator(op::FiniteDifferenceOperator, args...) = apply_stencil(
-    Broadcast.Broadcasted(StencilStyle(), op, args, return_space(op, args...)),
-)
-
-apply_pointwise_operators(::StencilStyle, bc) =
-    apply_stencil(pointwise_stencil(bc, caching_fusion(bc)))
-# Unlike apply_operator, an application keeps its stored axes (see Fields.shared_space).
+# An application keeps its stored axes (see Fields.shared_space).
 @inline @noconsts apply_operators(bc::StencilOperatorBroadcasted) =
     apply_stencil(fused_stencil(bc))
 @noconsts apply_operators!(dest, bc::StencilBroadcasted, finish = Val(true)) =
-    apply_stencil!(dest, pointwise_stencil(bc, caching_fusion(bc)), finish)
+    apply_stencil!(dest, pointwise_stencil(bc), finish)
 
 @inline function vertical_index(space, index)
     v = isempty(Tuple(index)) ? 1 : index[1]
@@ -792,16 +522,28 @@ end
 # With shared buffers, each argument that an operator reads at neighboring points is cached
 # (see cached_arg), unless it is recomputed at every read. All of the arguments that a pass
 # caches are live at once, so each one is placed in a buffer after those of the arguments
-# before it, starting at the byte offset of the pass.
+# before it, starting at the byte offset of the pass. A lazy expression whose buffer does not
+# fit after the ones before it is recomputed at every read, and so are the expressions that it
+# reads, except for the Fields in registers, which are cached even if they do not fit (see
+# DataLayouts.scoped_static_array).
 @inline stencil_arg(arg, reads, offset = Val(0)) = arg
 @inline stencil_arg(arg::MaybeLazyField, reads, offset = Val(0)) =
-    has_private_buffers(arg) ? arg :
-    reads_neighbor(reads) ? neighbor_arg(arg, reads, offset) :
-    arg isa StencilBroadcasted ?
+    has_private_buffers(arg) || reads_neighbor(reads) && !caches_at_neighbors(arg) ? arg :
+    reads_neighbor(reads) && passes_through(arg) ?
+    Broadcast.Broadcasted(
+        StencilStyle(),
+        arg.f,
+        (stencil_arg(arg.args[1], reads, offset),),
+        arg.axes,
+    ) :
+    reads_neighbor(reads) && is_cached_arg(arg) &&
+    (arg isa Field || fits_after(arg, offset)) ?
+    cached_arg(applied_arg(arg, offset), offset) :
+    (reads_neighbor(reads) ? arg isa LazyField : arg isa StencilBroadcasted) ?
     Broadcast.Broadcasted(
         arg.style,
         arg.f,
-        stencil_args(arg.args, arg_reads(arg), offset),
+        stencil_args(arg.args, nested_reads(reads, arg), offset),
         arg.axes,
     ) : arg
 # Unrolled with the offset accumulated over the arguments (each one is prepared at the offset
@@ -820,35 +562,10 @@ end
     arg′ = stencil_arg(arg, reads, offset)
     return (add_bytes(offset, shared_buffer_bytes(arg′)), arg′)
 end
-# A lazy expression whose buffer does not fit after the ones before it is recomputed at every
-# read, and so are the expressions that it reads, except for the Fields in registers, which
-# are cached even if they do not fit (see DataLayouts.scoped_static_array).
-@inline neighbor_arg(arg, reads, offset = Val(0)) =
-    !caches_at_neighbors(arg) ? arg :
-    passes_through(arg) ?
-    Broadcast.Broadcasted(
-        StencilStyle(),
-        arg.f,
-        (neighbor_arg(arg.args[1], reads, offset),),
-        arg.axes,
-    ) :
-    caches_values(arg) && (arg isa Field || fits_after(arg, reads, offset)) ?
-    cached_arg(applied_arg(arg, offset), Val(reads isa Val{:branch_free}), offset) :
-    arg isa LazyField ?
-    Broadcast.Broadcasted(
-        arg.style,
-        arg.f,
-        stencil_args(arg.args, nested_reads(reads, arg), offset),
-        arg.axes,
-    ) : arg
-@inline fits_after(arg, reads, ::Val{offset}) where {offset} =
-    let scope = DataLayouts.DataScope(arg), limit = DataLayouts.total_buffer_limit(scope)
-
-        limit == typemax(Int) ||
-            offset +
-            DataLayouts.scoped_buffer_bytes(scope, neighbor_cached_bytes(arg, reads)) <=
-            limit
-    end
+@inline function fits_after(arg, ::Val{offset}) where {offset}
+    limit = DataLayouts.total_buffer_limit(DataLayouts.DataScope(arg))
+    return limit == typemax(Int) || offset + cached_bytes(arg) <= limit
+end
 # An operator that caches arguments, including one inside a pointwise expression, is applied
 # into registers before its result is cached, with its pass's buffers at the offset, which
 # the result's buffer then retires: only the inputs of operators are in shared memory, and
@@ -857,13 +574,16 @@ end
 # expressions). An operator that caches nothing stays lazy and is evaluated by the pass that
 # fills its reader's buffer: applied on its own, it would be evaluated at boundary points that
 # only its reader's conditions cover, where its values can be undefined or of another type.
+# The same holds for caching groups.
 @inline applied_arg(arg, _) = arg
-@inline applied_arg(bc::LazyField, offset) = Broadcast.Broadcasted(
-    bc.style,
-    bc.f,
-    unrolled_map(Base.Fix2(applied_arg, offset), bc.args),
-    bc.axes,
-)
+@inline applied_arg(bc::LazyField, offset) =
+    caches_args(bc) ? apply_stencil(bc, offset) :
+    Broadcast.Broadcasted(
+        bc.style,
+        bc.f,
+        unrolled_map(Base.Fix2(applied_arg, offset), bc.args),
+        bc.axes,
+    )
 @inline applied_arg(bc::StencilOperatorBroadcasted, offset) =
     caches_args(bc) ? apply_stencil(bc, offset) : bc
 
@@ -877,14 +597,8 @@ end
     pass_offset = add_bytes(Val(offset), shared_buffer_bytes(buffer))
     return constant_field(apply_stencil!(buffer, bc, Val(false), pass_offset))
 end
-@inline register_values(bc::StencilBroadcasted, offset = Val(0)) = constant_field(
-    apply_stencil!(
-        register_similar(destination_template(bc), eltype(bc)),
-        bc,
-        Val(false),
-        offset,
-    ),
-)
+@inline register_values(bc::StencilBroadcasted, offset = Val(0)) =
+    apply_stencil(bc, offset, Val(false))
 
 # Evaluate a stencil expression over a column into dest, each point on its own thread (in
 # rounds of the whole scope where cached reads need every thread; see update_points!). The
@@ -936,7 +650,7 @@ end
     datas = unrolled_map(pair -> Fields.field_values(pair[1]), loop_pairs)
     updates = unrolled_map(loop_pairs) do (_, bc)
         StencilPointUpdate(
-            stencil_arg(pointwise_stencil(bc, caching_fusion(bc)), Val(false)),
+            stencil_arg(pointwise_stencil(bc), Val(false)),
             Fields.shared_space(bc),
         )
     end
@@ -963,11 +677,11 @@ end
     @inbounds point[] = column_value(stencil_bc, space, vertical_index(space, index))
     return nothing
 end
-@inline @noconsts apply_stencil(bc, offset = Val(0)) = constant_field(
+@inline @noconsts apply_stencil(bc, offset = Val(0), finish = Val(true)) = constant_field(
     apply_stencil!(
         register_similar(destination_template(bc), eltype(bc)),
         bc,
-        Val(true),
+        finish,
         offset,
     ),
 )
@@ -1000,13 +714,10 @@ c2f_space(args...) =
 
 abstract type InterpolationOperator <: FiniteDifferenceOperator end
 
-return_eltype(::InterpolationOperator, arg) = eltype(arg)
-
 """
     InterpolateF2C()
 
-Interpolate from face to center mesh. No boundary conditions are required
-(or supported).
+Interpolate from face to center mesh. No boundary conditions are supported.
 """
 struct InterpolateF2C{BCS <: @NamedTuple{}} <: InterpolationOperator
     bcs::BCS
@@ -1018,8 +729,6 @@ end
 
 return_space(::InterpolateF2C, arg) = f2c_space(arg)
 
-stencil_interior_width(::InterpolateF2C, arg) = ((-half, half),)
-
 """
     I = InterpolateC2F(;boundaries..)
     I.(x)
@@ -1030,21 +739,8 @@ Interpolate a center-valued field `x` to faces, using the stencil
 I(x)[i] = \\frac{1}{2} (x[i+\\tfrac{1}{2}] + x[i-\\tfrac{1}{2}])
 ```
 
-Supported boundary conditions are:
-
-  - [`SetValue(x₀)`](@ref): set the value at the boundary face to be `x₀`. On the
-    left boundary the stencil is
-
-```math
-I(x)[\\tfrac{1}{2}] = x₀
-```
-
-  - [`Extrapolate`](@ref): use the closest interior point as the boundary value.
-    At the left boundary the stencil is
-
-```math
-I(x)[\\tfrac{1}{2}] = x[1]
-```
+Supported boundary conditions are [`SetValue(x₀)`](@ref), which sets the boundary face to
+`x₀`, and [`Extrapolate`](@ref) (with `I(x)[½] = x[1]` for `Extrapolate(0)`).
 """
 struct InterpolateC2F{BCS} <: InterpolationOperator
     bcs::BCS
@@ -1061,10 +757,6 @@ end
 
 return_space(::InterpolateC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::InterpolateC2F, arg) = ((-half, half),)
-# Only the boundary face has a ghost point, equal to the closest interior one at any order.
-boundary_width(::InterpolateC2F, ::Extrapolate, args...) = 1
-
 """
     B = BottomBiasedC2F(;boundaries)
     B.(x)
@@ -1075,13 +767,8 @@ Interpolate a center-valued field to a face-valued field from below.
 B(x)[i] = x[i-\\tfrac{1}{2}]
 ```
 
-Only the bottom boundary condition can be set. The supported condition is:
-
-  - [`SetValue(x₀)`](@ref): set the value to be `x₀` on the boundary.
-
-```math
-B(x)[\\tfrac{1}{2}] = x_0
-```
+The only supported boundary condition is [`SetValue(x₀)`](@ref) at the bottom:
+``B(x)[\\tfrac{1}{2}] = x_0``.
 """
 struct BottomBiasedC2F{BCS} <: InterpolationOperator
     bcs::BCS
@@ -1094,8 +781,6 @@ end
 
 return_space(::BottomBiasedC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::BottomBiasedC2F, arg) = ((-half, -half),)
-
 """
     B = BottomBiasedF2C(;boundaries)
     B.(x)
@@ -1106,13 +791,8 @@ Interpolate a face-valued field to a center-valued field from below.
 B(x)[i] = x[i-\\tfrac{1}{2}]
 ```
 
-Only the bottom boundary condition can be set. The supported condition is:
-
-  - [`SetValue(x₀)`](@ref): set the value to be `x₀` on the boundary.
-
-```math
-B(x)[1] = x_0
-```
+The only supported boundary condition is [`SetValue(x₀)`](@ref) at the bottom:
+``B(x)[1] = x_0``.
 """
 struct BottomBiasedF2C{BCS} <: InterpolationOperator
     bcs::BCS
@@ -1125,21 +805,6 @@ end
 
 return_space(::BottomBiasedF2C, arg) = f2c_space(arg)
 
-stencil_interior_width(::BottomBiasedF2C, arg) = ((-half, -half),)
-
-Base.@propagate_inbounds stencil_interior(::BottomBiasedF2C, space, idx, arg) =
-    column_value(arg, space, idx - half)
-Base.@propagate_inbounds function stencil_left_boundary(
-    ::BottomBiasedF2C,
-    bc::SetValue,
-    space,
-    idx,
-    arg,
-)
-    @assert idx == left_center_boundary_idx(space)
-    boundary_value(bc.val, space, idx)
-end
-
 """
     T = TopBiasedC2F(;boundaries)
     T.(x)
@@ -1150,13 +815,8 @@ Interpolate a center-valued field to a face-valued field from above.
 T(x)[i] = x[i+\\tfrac{1}{2}]
 ```
 
-Only the top boundary condition can be set. The supported condition is:
-
-  - [`SetValue(x₀)`](@ref): set the value to be `x₀` on the boundary.
-
-```math
-T(x)[n+\\tfrac{1}{2}] = x_0
-```
+The only supported boundary condition is [`SetValue(x₀)`](@ref) at the top:
+``T(x)[n+\\tfrac{1}{2}] = x_0``.
 """
 struct TopBiasedC2F{BCS} <: InterpolationOperator
     bcs::BCS
@@ -1169,8 +829,6 @@ end
 
 return_space(::TopBiasedC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::TopBiasedC2F, arg) = ((half, half),)
-
 """
     T = TopBiasedF2C(;boundaries)
     T.(x)
@@ -1181,13 +839,8 @@ Interpolate a face-valued field to a center-valued field from above.
 T(x)[i] = x[i+\\tfrac{1}{2}]
 ```
 
-Only the top boundary condition can be set. The supported condition is:
-
-  - [`SetValue(x₀)`](@ref): set the value to be `x₀` on the boundary.
-
-```math
-T(x)[n] = x_0
-```
+The only supported boundary condition is [`SetValue(x₀)`](@ref) at the top:
+``T(x)[n] = x_0``.
 """
 struct TopBiasedF2C{BCS} <: InterpolationOperator
     bcs::BCS
@@ -1200,12 +853,7 @@ end
 
 return_space(::TopBiasedF2C, arg) = f2c_space(arg)
 
-stencil_interior_width(::TopBiasedF2C, arg) = ((half, half),)
-
 abstract type WeightedInterpolationOperator <: InterpolationOperator end
-
-return_eltype(::WeightedInterpolationOperator, weights, arg) =
-    Utilities.return_type(*, Tuple{eltype(weights), eltype(arg)})
 
 """
     WI = WeightedInterpolateF2C(; boundaries)
@@ -1222,7 +870,7 @@ WI(w, x)[i] = \\frac{
     }
 ```
 
-No boundary conditions are required (or supported).
+No boundary conditions are supported.
 """
 struct WeightedInterpolateF2C{BCS <: @NamedTuple{}} <:
        WeightedInterpolationOperator
@@ -1235,23 +883,6 @@ function WeightedInterpolateF2C(; kwargs...)
 end
 
 return_space(::WeightedInterpolateF2C, weight, arg) = f2c_space(weight, arg)
-
-# The interior stencil of both weighted interpolations.
-stencil_interior_width(::WeightedInterpolationOperator, weight, arg) =
-    ((-half, half), (-half, half))
-Base.@propagate_inbounds function stencil_interior(
-    ::WeightedInterpolationOperator,
-    space,
-    idx,
-    weight,
-    arg,
-)
-    w⁺ = column_value(weight, space, idx + half)
-    w⁻ = column_value(weight, space, idx - half)
-    a⁺ = column_value(arg, space, idx + half)
-    a⁻ = column_value(arg, space, idx - half)
-    (w⁺ * a⁺ + w⁻ * a⁻) / (w⁺ + w⁻)
-end
 
 """
     WI = WeightedInterpolateC2F(; boundaries)
@@ -1268,12 +899,7 @@ WI(w, x)[i] = \\frac{
 }
 ```
 
-Supported boundary conditions are:
-
-  - [`SetValue(val)`](@ref): set the value at the boundary face to be `val`.
-  - [`Extrapolate`](@ref): use the closest interior point as the boundary value.
-
-These have the same stencil as in [`InterpolateC2F`](@ref).
+Boundary conditions are those of [`InterpolateC2F`](@ref).
 """
 struct WeightedInterpolateC2F{BCS} <: WeightedInterpolationOperator
     bcs::BCS
@@ -1290,130 +916,44 @@ end
 
 return_space(::WeightedInterpolateC2F, weight, arg) = c2f_space(weight, arg)
 
-# As for InterpolateC2F (see MatrixFields.clip_row).
-boundary_width(::WeightedInterpolateC2F, ::Extrapolate, args...) = 1
-
-# WeightedInterpolateC2F has no stencil_left_boundary/stencil_right_boundary methods:
-# every broadcast over it is rewritten as an operator matrix multiply when it is
-# constructed, so its boundary values come from the operator matrix (for Extrapolate)
-# or from a SetBoundaryOperator applied to the result (for SetValue); see
-# MatrixFields/operator_matrices.jl.
-
 """
     AdvectionOperator
 
 Supertype of the advection operators, e.g. [`UpwindBiasedProductC2F`](@ref) and
-[`FCTZalesak`](@ref). Given a face-valued velocity field `v` and a
-center-valued field `x`, for each face `i` an advection operator computes a
-function of the form
-`f(v[i-1], v[i], v[i+1], x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2])` or
-`f(v[i], x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2])`
-and returns a contravariant3 component. On non-periodic domains, all faces are
-treated like interior faces, padding out-of-range stencil points with ghost
-values (on periodic domains, indices wrap around instead):
+[`FCTZalesak`](@ref). Given a face-valued velocity field `v` and a center-valued field `x`,
+an advection operator computes at each face `i` a contravariant3 component from
+`f(v[i], x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2])` or
+`f(v[i-1], v[i], v[i+1], x[i-3/2], x[i-1/2], x[i+1/2], x[i+3/2])`.
 
-  - The out-of-range values of the advected field are padded with the
-    [`Extrapolate`](@ref) boundary condition for that boundary: every ghost
-    point the stencil reaches takes the value extrapolated from the in-range
-    interior points of the stencil (the extrapolation order is reduced at the
-    boundary face itself, where fewer interior points are in range). The only
-    supported boundary conditions are `Extrapolate{N}`
-    ([`Outflow(; order = N)`](@ref Outflow) is the physically named
-    constructor), except for the [`SetValue`](@ref) stencil of
-    [`UpwindBiasedProductC2F`](@ref); when an advection operator is
-    constructed with no boundary conditions, `Extrapolate{0}` is added to its
-    `bcs`, and a boundary whose name has no entry in `bcs` also falls back to
-    `Extrapolate{0}`.
-  - The velocity field's out-of-range face indices are clamped to the domain.
-
-An advection operator whose interior stencil is linear in the advected
-argument (see `Operators.has_linear_stencil`) is rewritten as an
-operator-matrix multiply when it is broadcasted (see
-`MatrixFields.operator_matrix`), with the ghost-point extrapolations folded
-into its matrix's boundary rows (unless it has the `SetValue` stencil of
-[`UpwindBiasedProductC2F`](@ref)); every other advection operator is evaluated
-pointwise, through the callable interface described below.
+Every face uses the interior stencil. The velocity's face indices are clamped to the
+column, and the values of `x` beyond a boundary are padded by its [`Extrapolate`](@ref)
+([`Outflow`](@ref)) condition, which is `Extrapolate{0}` by default and the only supported
+condition except for the [`SetValue`](@ref) of [`UpwindBiasedProductC2F`](@ref).
 
 !!! note
 
-    The ghost-point reconstruction continues the field along the third
-    coordinate line. On a terrain-following grid, the boundary is the
-    coordinate surface ``\\xi^3`` = const, and continuation along the wall
-    would instead require horizontal derivatives, which a vertical stencil
-    cannot compute (e.g. the closest-value padding continues the field with a
-    zero derivative along the third coordinate line). The flux through the
-    boundary surface is imposed by the enclosing operator instead.
+    The padding continues the field along the third coordinate line, which is not the
+    boundary's normal on a terrain-following grid. The flux through the boundary is
+    imposed by the enclosing operator.
 
-By default, the operator is assumed to be a function of the velocity at the
-current face only. An operator that is a function of the velocity at
-neighboring faces defines
-
-`Operators.advection_velocity_width(::SomeAdvectionOperator) = Val(:neighboring)`
-
-and is then evaluated with the velocity at neighboring faces as well. The
-default is `Val(:current)`.
-
-The advected field is the broadcast argument following the velocity. An
-operator that is a function of the stencils of multiple center-valued
-quantities (e.g. [`FCTZalesak`](@ref)) should take a single center-valued field
-whose elements are tuples of those quantities (e.g. `op.(v, tuple.(x, y))`);
-each of the 4 stencil values passed to the operator is then such a tuple.
-
-Subtypes of this abstract type that are evaluated pointwise should be
-callable, with a method of the form:
-`(::SomeAdvectionOperator)(v, x⁻⁻, x⁻, x⁺, x⁺⁺, extra_params...)`
-or
-`(::SomeAdvectionOperator)(v⁻, v, v⁺, x⁻⁻, x⁻, x⁺, x⁺⁺, extra_params...)`
-if the operator is a function of the velocity at neighboring faces. All
-velocity arguments are supplied as the contravariant3 component of the
-face-valued velocity field, and `extra_params` are any broadcast arguments
-beyond the velocity and advected field (e.g. `dt`), evaluated at the current
-face and passed through as is. In particular, a vector-valued extra parameter
-is not converted: an operator that needs one in contravariant form (e.g. a
-velocity used only to determine the upwind direction, as in
-[`TVDLimitedFluxC2F`](@ref)) should require its callers to supply it as
-contravariant data. Subtypes that are instead rewritten as operator-matrix
-multiplies define their matrix rows in `MatrixFields/operator_matrices.jl`.
+Subtypes are callable as `(::SomeAdvectionOperator)(v, x⁻⁻, x⁻, x⁺, x⁺⁺, extra_params...)`,
+or as `(::SomeAdvectionOperator)(v⁻, v, v⁺, x⁻⁻, x⁻, x⁺, x⁺⁺, extra_params...)` if they
+define `Operators.advection_velocity_width(::SomeAdvectionOperator) = Val(:neighboring)`
+(the default is `Val(:current)`). The velocities are contravariant3 components, and
+`extra_params` are the broadcast arguments after `x` (e.g. `dt`) at the face, passed as
+they are (a vector needed in contravariant form, as in [`TVDLimitedFluxC2F`](@ref), must be
+given as contravariant data). An operator of several center-valued quantities (e.g.
+[`FCTZalesak`](@ref)) takes a field of tuples of them, like `op.(v, tuple.(x, y))`.
+[`UpwindBiasedProductC2F`](@ref) is called with the two values `x⁻, x⁺` around each face.
 """
 abstract type AdvectionOperator <: FiniteDifferenceOperator end
 
-"""
-    has_linear_stencil(op::AdvectionOperator)
-
-Return whether `op` is a linear function of its advected argument, in the
-interior and at the boundaries, so that it can be represented by an operator
-matrix (see `MatrixFields.operator_matrix`). This requires an operator type
-with a linear interior stencil (`has_linear_interior`) and a linear
-ghost-point reconstruction (`is_linear_reconstruction`) at every boundary.
-"""
-has_linear_stencil(op::AdvectionOperator) =
-    has_linear_interior(op) && unrolled_all(is_linear_reconstruction, op.bcs)
-has_linear_interior(::AdvectionOperator) = false
-is_linear_reconstruction(::Extrapolate) = true
-# Affine, like the value-fixing conditions of other operators (see MatrixFields.has_affine_bc).
-is_linear_reconstruction(::SetValue) = true
-
-# When no boundary conditions are supplied, advection operators default to
-# Extrapolate{0} at both boundaries (`bottom` and `top` are the canonical
-# vertical boundary names).
 const default_advection_bcs = (; bottom = Extrapolate(), top = Extrapolate())
 advection_bcs(kwargs) =
     isempty(kwargs) ? default_advection_bcs : NamedTuple(kwargs)
 
-# Advection operators never use NullBoundaryCondition: a boundary whose name
-# has no entry in `bcs` (e.g. when the vertical boundaries are not named
-# `bottom` and `top`) gets the default Extrapolate{0} reconstruction.
-get_boundary(op::AdvectionOperator, ::BoundaryWindow{name}) where {name} =
-    hasfield(typeof(op.bcs), name) ? getfield(op.bcs, name) : Extrapolate()
-
-# A `bcs` entry whose name matches neither of the space's boundary names would
-# silently be ignored in favor of the Extrapolate{0} fallback above, so catch
-# mismatched names when the space is known (at broadcast instantiation, via
-# `return_space`). Names that miss are only tolerated when `bcs` is exactly
-# the default inserted by `advection_bcs`, whose reconstruction the fallback
-# reproduces at any boundary name; on periodic spaces there are no boundaries
-# and `bcs` is ignored altogether. Everything here is in the type domain, so
-# the check folds away for valid broadcasts.
+# A condition named after neither boundary of the space would be ignored, so it is an error
+# (except in the default conditions, which pad any boundary alike).
 @inline function assert_valid_advection_bc_names(op::AdvectionOperator, space)
     op.bcs === default_advection_bcs && return nothing
     Topologies.isperiodic(space) && return nothing
@@ -1431,173 +971,22 @@ end
 } = "Every boundary condition of $(op.name.name) must be named after a boundary \
      of the space ($(join(space_names, ", "))); \
      got ($(join(fieldnames(fieldtype(op, :bcs)), ", ")))"
-# The stencil returns Contravariant3Vector(op(...)), where op's result combines
-# the contravariant3 component of a velocity element with the advected field's
-# stencil values using ordinary arithmetic. For tuple-valued fields, both of
-# these are (nested) AutoBroadcasters of scalars, and the Contravariant3Vector
-# constructor broadcasts over the nesting, so that e.g. an NTuple-valued
-# advected field produces an NTuple of Contravariant3Vectors. The extra
-# parameters do not affect the result type.
 
-# Scalar structure of the contravariant3 component of a velocity element.
-velocity_component_type(::Type{X}) where {X <: AutoBroadcaster} =
-    nested_broadcast_result_type(velocity_component_type, X)
-velocity_component_type(::Type{T}) where {T} = eltype(T)
-
-# Scalar structure of an advected value in the stencil arithmetic. Operators
-# whose advected field holds tuples of center-valued quantities (e.g.
-# FCTZalesak) destructure each stencil value and combine the quantities
-# componentwise, so they define this as the tuple's component type instead.
-advected_component_type(op, ::Type{Tx}) where {Tx} = Tx
-
-advection_eltype(::Type{X}) where {X <: AutoBroadcaster} =
-    nested_broadcast_result_type(advection_eltype, X)
-advection_eltype(::Type{T}) where {T} =
-    Geometry.Contravariant3Vector{T}
-
-function return_eltype(op::AdvectionOperator, V, arg, extra_params...)
-    # eltype may be the inference-failure sentinel Union{} when this is called
-    # while probing an expression with unsafe_eltype; propagate it instead of
-    # dispatching on it (Union{} is a subtype of everything).
-    (eltype(V) == Union{} || eltype(arg) == Union{}) && return Union{}
-    return advection_eltype(
-        Utilities.return_type(
-            *,
-            Tuple{
-                velocity_component_type(eltype(V)),
-                advected_component_type(op, add_auto_broadcasters(eltype(arg))),
-            },
-        ),
-    )
-end
 function return_space(op::AdvectionOperator, V, arg, extra_params...)
     assert_valid_advection_bc_names(op, axes(V))
-    return check_faces(V) && check_centers(arg) && Fields.shared_space(V)
+    return check_faces(V) && check_centers(arg) &&
+           Fields.shared_space_ignoring_staggering((V, arg))
 end
+
 advection_velocity_width(::AdvectionOperator) = Val(:current)
-velocity_stencil_width(::Val{:current}) = (0, 0)
-velocity_stencil_width(::Val{:neighboring}) = (-1, 1)
-
-# Every face uses the interior stencil, which applies the ghost-point extrapolations itself.
-Base.@propagate_inbounds @noconsts stencil_value(
-    op::AdvectionOperator,
-    space,
-    idx,
-    args...,
-) = stencil_interior(op, space, idx, args...)
-reads_without_branching(::AdvectionOperator) = true
-
-stencil_interior_width(
-    op::AdvectionOperator,
-    velocity,
-    arg,
-    extra_params...,
-) = (
-    velocity_stencil_width(advection_velocity_width(op)),
-    (-half - 1, half + 1),
-    map(Returns((0, 0)), extra_params)...,
-)
-reads_neighbors(op::AdvectionOperator, velocity, arg, extra_params...) = (
-    Val(advection_velocity_width(op) isa Val{:neighboring}),
-    Val(true),
-    unrolled_map(Returns(Val(false)), extra_params)...,
-)
-
-# The contravariant vertical velocity at idx.
-Base.@propagate_inbounds ct3_data(velocity, space, idx) = Geometry.contravariant3(
-    column_value(velocity, space, idx),
-    Geometry.LocalGeometry(space, idx),
-)
-Base.@propagate_inbounds advection_velocities(::Val{:current}, space, idx, velocity) =
-    (ct3_data(velocity, space, idx),)
-Base.@propagate_inbounds advection_velocities(::Val{:neighboring}, space, idx, velocity) = (
-    ct3_data(velocity, space, clamped_column_index(space, idx - 1)),
-    ct3_data(velocity, space, idx),
-    ct3_data(velocity, space, clamped_column_index(space, idx + 1)),
-)
-
-"""
-    advection_ghost_values(op, space, nghost_left, nghost_right, a⁻⁻, a⁻, a⁺, a⁺⁺)
-
-Replace the values of the out-of-range centers of an [`AdvectionOperator`](@ref)
-stencil, the first `nghost_left` and the last `nghost_right` of its 4 values (see
-`ghost_counts`), with their extrapolations from the in-range points by `op`'s boundary
-conditions, handling the two boundaries independently (both apply on a 2-center column).
-Operator matrices fold the same ghost points into their rows (see `MatrixFields.clip_row`).
-"""
-@inline function advection_ghost_values(
-    op::AdvectionOperator,
-    space,
-    nghost_left,
-    nghost_right,
-    a⁻⁻,
-    a⁻,
-    a⁺,
-    a⁺⁺,
-)
-    if nghost_left == 2
-        bc = get_boundary(op, left_boundary_window(space))
-        a⁻⁻ = a⁻ = bc(a⁺, a⁺⁺)
-    elseif nghost_left == 1
-        bc = get_boundary(op, left_boundary_window(space))
-        a⁻⁻ = nghost_right == 1 ? bc(a⁻, a⁺) : bc(a⁻, a⁺, a⁺⁺)
-    end
-    if nghost_right == 2
-        bc = get_boundary(op, right_boundary_window(space))
-        a⁺⁺ = a⁺ = bc(a⁻, a⁻⁻)
-    elseif nghost_right == 1
-        bc = get_boundary(op, right_boundary_window(space))
-        a⁺⁺ = nghost_left == 1 ? bc(a⁺, a⁻) : bc(a⁺, a⁻, a⁻⁻)
-    end
-    return (a⁻⁻, a⁻, a⁺, a⁺⁺)
-end
-
-# Clamped reads beyond the column are replaced by ghost-point extrapolations (see
-# advection_ghost_values and the note on AdvectionOperator).
-Base.@propagate_inbounds function stencil_interior(
-    op::AdvectionOperator,
-    space,
-    idx,
-    velocity,
-    arg,
-    extra_params...,
-)
-    a⁻⁻ = column_value(arg, space, clamped_column_index(space, idx - half - 1))
-    a⁻ = column_value(arg, space, clamped_column_index(space, idx - half))
-    a⁺ = column_value(arg, space, clamped_column_index(space, idx + half))
-    a⁺⁺ = column_value(arg, space, clamped_column_index(space, idx + half + 1))
-    if !Topologies.isperiodic(space)
-        (a⁻⁻, a⁻, a⁺, a⁺⁺) = advection_ghost_values(
-            op,
-            space,
-            ghost_counts(space, idx, -half - 1, half + 1)...,
-            a⁻⁻,
-            a⁻,
-            a⁺,
-            a⁺⁺,
-        )
-    end
-    vs = advection_velocities(advection_velocity_width(op), space, idx, velocity)
-    params = extra_param_values(space, idx, extra_params...)
-    return Geometry.Contravariant3Vector(
-        op(vs..., a⁻⁻, a⁻, a⁺, a⁺⁺, params...),
-    )
-end
-
-# Recursive: a map over a closure is not inlined on CPUs and loses the inbounds context.
-Base.@propagate_inbounds extra_param_values(space, idx) = ()
-Base.@propagate_inbounds extra_param_values(space, idx, param, params...) =
-    (column_value(param, space, idx), extra_param_values(space, idx, params...)...)
 
 """
     U = UpwindBiasedProductC2F(;boundaries)
     U.(v, x)
 
 Compute the product of the face-valued vector field `v` and a center-valued
-field `x` at cell faces by upwinding `x` according to the direction of `v`.
-
-More precisely, it is computed based on the sign of the 3rd contravariant
-component, and it returns a `Contravariant3Vector`:
+field `x` at cell faces by upwinding `x` according to the sign of the 3rd contravariant
+component of `v`, as a `Contravariant3Vector`:
 
 ```math
 U(\\boldsymbol{v},x)[i] = \\begin{cases}
@@ -1610,16 +999,9 @@ where ``\\boldsymbol{e}_3`` is the 3rd covariant basis vector.
 
 The following boundary conditions are supported:
 
-  - [`Extrapolate`](@ref) ([`Outflow`](@ref)), which is also added to `bcs` (as
-    `Extrapolate{0}`) by default when no boundary conditions are given:
-    boundary faces are computed with the interior stencil, padding the ghost
-    point it reaches with the boundary condition's extrapolation. The stencil
-    only reaches a ghost point at the boundary face itself, where a single
-    interior point is in range, so every extrapolation order reduces to the
-    value of the closest interior point: since the padded upwind and downwind
-    values then coincide, the boundary faces reduce to
-    ``v^3[i] x_b \\boldsymbol{e}_3``, where ``x_b`` is the value at the center
-    closest to the boundary.
+  - [`Extrapolate`](@ref) ([`Outflow`](@ref)), the default: the boundary faces are
+    ``v^3[i] x_b \\boldsymbol{e}_3``, where ``x_b`` is the value at the center closest
+    to the boundary.
   - [`SetValue(x₀)`](@ref): set the value of `x` on the outside of the boundary
     to be `x₀`. On the left boundary the stencil is
     ```math
@@ -1638,15 +1020,7 @@ struct UpwindBiasedProductC2F{BCS} <: AdvectionOperator
     end
     UpwindBiasedProductC2F(bcs) = UpwindBiasedProductC2F(; bcs...)
 end
-has_linear_interior(::UpwindBiasedProductC2F) = true
 
-return_eltype(::UpwindBiasedProductC2F, V, A) =
-    Geometry.Contravariant3Vector{eltype(eltype(V))}
-
-upwind_biased_product(v, a⁻, a⁺) = ((v + abs(v)) * a⁻ + (v - abs(v)) * a⁺) / 2
-
-stencil_interior_width(::UpwindBiasedProductC2F, velocity, arg) =
-    ((0, 0), (-half, half))
 
 """
     LVL = LinVanLeerC2F(; constraint)
@@ -1667,16 +1041,10 @@ which enters the limiter through the local upwind CFL number. Four limiter
   - `MonotoneLocalExtrema()`: Monotonicity-preserving, with extrema bounded by
     the edge cells in the stencil (eq. 5, `mono5`).
 
-The diffusion implied by these methods is proportional to the local upwind CFL
-number. The mismatch Δ𝜙 = 0 returns the first-order upwind method. Special
-cases discussed in [Lin1994](@cite), such as setting 𝜙_min = 0 or 𝜙_max to the
-saturation mixing ratio for water vapor, are not considered here in favour of
-the generalized local extrema in eqs. (5a, 5b).
-
-As for all [`AdvectionOperator`](@ref)s, boundary faces are computed with the
-interior stencil, padding ghost points with the [`Extrapolate`](@ref)
-([`Outflow`](@ref)) boundary condition's extrapolation (`Extrapolate{0}` is
-added to `bcs` by default when no boundary conditions are given).
+The implied diffusion is proportional to the local upwind CFL number, and the mismatch
+Δ𝜙 = 0 returns the first-order upwind method. The special cases of [Lin1994](@cite), such
+as 𝜙_min = 0, are replaced by the local extrema of eqs. (5a, 5b). Boundary conditions are
+those of every [`AdvectionOperator`](@ref).
 """
 struct LinVanLeerC2F{BCS, C} <: AdvectionOperator
     bcs::BCS
@@ -1797,18 +1165,7 @@ U(v,x)[i] = \\begin{cases}
 
 This stencil is based on [WickerSkamarock2002](@cite), eq. 4(a).
 
-The only supported boundary condition is [`Extrapolate`](@ref)
-([`Outflow`](@ref)): boundary faces are computed with the interior stencil,
-padding each ghost point it reaches with the condition's extrapolation from the
-in-range interior points
-(the extrapolation order is reduced at the boundary face itself, where only 2
-interior points are in range). When no boundary conditions are given,
-`Extrapolate{0}` is added to `bcs` by default. The extrapolations are taken
-along the third coordinate line; on a terrain-following grid that is not the
-wall-normal direction (see the note on [`AdvectionOperator`](@ref)).
-The flux through the boundary itself is not set by this padding: it is
-imposed by the enclosing operator, e.g. a [`DivergenceF2C`](@ref) operator
-with a [`SetValue`](@ref) boundary.
+Boundary conditions are those of every [`AdvectionOperator`](@ref).
 """
 struct Upwind3rdOrderBiasedProductC2F{BCS} <: AdvectionOperator
     bcs::BCS
@@ -1824,13 +1181,23 @@ struct Upwind3rdOrderBiasedProductC2F{BCS} <: AdvectionOperator
     Upwind3rdOrderBiasedProductC2F(bcs) =
         Upwind3rdOrderBiasedProductC2F(; bcs...)
 end
-has_linear_interior(::Upwind3rdOrderBiasedProductC2F) = true
 
-return_eltype(::Upwind3rdOrderBiasedProductC2F, V, A) =
-    Geometry.Contravariant3Vector{eltype(eltype(V))}
+# The linear advection operators are their coefficients times the advected values.
+const LinearAdvectionOperator =
+    Union{UpwindBiasedProductC2F, Upwind3rdOrderBiasedProductC2F}
+@inline (op::LinearAdvectionOperator)(v, a...) =
+    unrolled_sum(map(*, upwind_coefficients(op, v), a))
+upwind_coefficients(::UpwindBiasedProductC2F, v) = ((v + abs(v)) / 2, (v - abs(v)) / 2)
+upwind_coefficients(::Upwind3rdOrderBiasedProductC2F, v) =
+    ((-v - abs(v)) / 12, (7v + 3abs(v)) / 12, (7v - 3abs(v)) / 12, (-v + abs(v)) / 12)
 
-stencil_interior_width(::Upwind3rdOrderBiasedProductC2F, velocity, arg) =
-    ((0, 0), (-half - 1, half + 1))
+# The contravariant3 components of the vectors v.
+contravariant3_broadcasted(v) = components_broadcasted(
+    Geometry.contravariant3,
+    Geometry.Contravariant(),
+    v,
+    Fields.local_geometry_field(axes(v)),
+)
 
 """
     U = FCTBorisBook()
@@ -1854,14 +1221,8 @@ and ``Ac`` represents the resulting corrected antidiffusive flux. This
 formulation is based on [BorisBook1973](@cite), as reported in
 [durran2010](@cite) section 5.4.1.
 
-As for all [`AdvectionOperator`](@ref)s, boundary faces are computed with the
-interior stencil, padding ghost points with the [`Extrapolate`](@ref)
-([`Outflow`](@ref)) boundary condition's extrapolation (`Extrapolate{0}` is
-added to `bcs` by default when no boundary conditions are given). With the
-default, the padded values make
-the one-sided difference of `x` on the boundary side vanish at the two faces
-nearest each boundary, and that difference bounds the corrected antidiffusive
-flux, so the flux is zero there.
+Boundary conditions are those of every [`AdvectionOperator`](@ref); with the default, the
+corrected flux is zero at the two faces nearest each boundary.
 """
 struct FCTBorisBook{BCS} <: AdvectionOperator
     bcs::BCS
@@ -1903,14 +1264,8 @@ This stencil is based on [zalesak1979fully](@cite), as reported in
 [durran2010](@cite) section 5.4.2, where ``C`` denotes the corrected
 antidiffusive flux.
 
-As for all [`AdvectionOperator`](@ref)s, boundary faces are computed with the
-interior stencil, padding ghost points with the [`Extrapolate`](@ref)
-([`Outflow`](@ref)) boundary condition's extrapolation (`Extrapolate{0}` is
-added to `bcs` by default when no boundary conditions are given); the
-extrapolation of a tuple-valued field
-applies to each of `Φ` and `Φᵗᵈ`. No value is imposed at the faces nearest
-each boundary: the corrected antidiffusive flux there is whatever the padded
-stencil gives.
+Boundary conditions are those of every [`AdvectionOperator`](@ref), applied to each of `Φ`
+and `Φᵗᵈ`.
 """
 struct FCTZalesak{BCS} <: AdvectionOperator
     bcs::BCS
@@ -1921,10 +1276,6 @@ function FCTZalesak(; kwargs...)
 end
 
 advection_velocity_width(::FCTZalesak) = Val(:neighboring)
-
-# each advected stencil value is a 2-tuple of (Φ, Φᵗᵈ), which the operator
-# destructures and combines componentwise
-advected_component_type(::FCTZalesak, ::Type{Tx}) where {Tx} = eltype(Tx)
 
 @inline function (op::FCTZalesak)(A₋₁, A, A₊₁, x₋₃₂, x₋₁₂, x₊₁₂, x₊₃₂)
     # each stencil value is a 2-tuple of (Φ, Φᵗᵈ)
@@ -1973,11 +1324,8 @@ end
 """
     AbstractTVDSlopeLimiter
 
-Supertype of the TVD slope limiters used by [`TVDLimitedFluxC2F`](@ref), which
-documents the general formulation. Each subtype defines the multiplicative
-limiter `C(r)` of the slope ratio `r`. Subtypes: `RZeroLimiter`,
-`RHalfLimiter`, `RMaxLimiter`, `MinModLimiter`, `KorenLimiter`,
-`SuperbeeLimiter`, and `MonotonizedCentralLimiter`.
+Supertype of the TVD slope limiters of [`TVDLimitedFluxC2F`](@ref), which define the
+multiplicative limiter `C(r)` of the slope ratio `r`.
 """
 abstract type AbstractTVDSlopeLimiter end
 
@@ -2061,24 +1409,10 @@ of the upwind slope of `Φ` to the slope across the cell interface. `C = 1`
 recovers the high-order flux and `C = 0` the low-order flux. The operator
 returns ``C_{j+1/2} 𝒜_{j+1/2}``.
 
-The supported `method`s are the subtypes of [`AbstractTVDSlopeLimiter`](@ref):
-`RZeroLimiter()` (returns the low-order flux), `RHalfLimiter()` (flux
-multiplier `1/2`), `RMaxLimiter()` (returns the high-order flux),
-`MinModLimiter()`, `KorenLimiter()`, `SuperbeeLimiter()`, and
-`MonotonizedCentralLimiter()`.
-
-The face-valued velocity `𝓊` is only used to determine the upwind direction,
-and must be supplied as contravariant data: either a `Contravariant3Vector`
-field, or a scalar field holding the contravariant3 component (e.g.
-`Geometry.contravariant3.(u, Fields.local_geometry_field(face_space))` for a
-velocity field `u` in another basis).
-
-As for all [`AdvectionOperator`](@ref)s, boundary faces are computed with the
-interior stencil, padding ghost points with the [`Extrapolate`](@ref)
-([`Outflow`](@ref)) boundary condition's extrapolation (`Extrapolate{0}` is
-added to `bcs` by default when no boundary conditions are given). No value is
-imposed at the faces nearest each boundary: the limited flux there is whatever
-the padded stencil gives.
+The `method`s are the subtypes of [`AbstractTVDSlopeLimiter`](@ref). The velocity `𝓊`
+must be contravariant data: a `Contravariant3Vector` field, or a field of contravariant3
+components (e.g. `Geometry.contravariant3.(u, Fields.local_geometry_field(face_space))`).
+Boundary conditions are those of every [`AdvectionOperator`](@ref).
 """
 struct TVDLimitedFluxC2F{BCS, M} <: AdvectionOperator
     bcs::BCS
@@ -2100,11 +1434,8 @@ end
 @inline function (op::TVDLimitedFluxC2F)(A, ϕ₋₃₂, ϕ₋₁₂, ϕ₊₁₂, ϕ₊₃₂, 𝓊)
     Δϕ = ϕ₊₁₂ - ϕ₋₁₂ + eps(typeof(ϕ₋₁₂))
     Δϕ_upwind = ifelse(𝓊 >= 0, ϕ₋₁₂ - ϕ₋₃₂, ϕ₊₃₂ - ϕ₊₁₂)
-    # a zero upwind slope always gives r = 0, even when Δϕ is also zero (the
-    # added eps does not prevent that: ϕ₊₁₂ - ϕ₋₁₂ can be exactly -eps in
-    # regions where ϕ is flat up to roundoff, and 0 / 0 would produce NaN);
-    # ghost-cell padding also makes the upwind slope exactly zero at a boundary
-    # face whose velocity points into the domain
+
+    # r = 0 for a zero upwind slope, even if Δϕ is zero (ϕ₊₁₂ - ϕ₋₁₂ can be exactly -eps)
     r = ifelse(Δϕ_upwind == 0, zero(Δϕ_upwind), Δϕ_upwind / Δϕ)
     return limiter_coeff(r, op.method) * A
 end
@@ -2114,23 +1445,12 @@ abstract type BoundaryOperator <: FiniteDifferenceOperator end
 """
     SetBoundaryOperator(;boundaries...)
 
-Return the argument unchanged in the interior, and replace the value at each
-boundary for which a condition is given. The operator preserves the space of its
-argument, so it modifies the boundary faces of a face field or the boundary
-center cells of a center field. A side with no condition is left untouched.
+Return the argument unchanged, except at each boundary point (face or center, on the
+argument's space) with a condition:
 
-The following boundary conditions are supported:
-
-  - [`SetValue(val)`](@ref): set the value to be `val` on the boundary.
-  - [`SetGradient(val)`](@ref): set the value to be `val` on the boundary,
-    projected onto the `Covariant3` axis.
-  - [`SetCurl(val)`](@ref): set the value to be `val` on the boundary, projected
-    onto the `Contravariant12` axis (the axis of [`CurlC2F`](@ref)'s output).
-  - [`SetDivergence(val)`](@ref): set the value to be `val` on the boundary.
-
-The projecting conditions exist so that this operator can reapply the boundary
-conditions of the operator it was derived from when a broadcast is rewritten as
-an operator matrix multiply; see `MatrixFields.modifies_output`.
+  - [`SetValue(val)`](@ref) and [`SetDivergence(val)`](@ref) set the value to `val`.
+  - [`SetGradient(val)`](@ref) sets it to `val` projected onto the `Covariant3` axis.
+  - [`SetCurl(val)`](@ref) sets it to `val` projected onto the `Contravariant12` axis.
 """
 struct SetBoundaryOperator{BCS} <: BoundaryOperator
     bcs::BCS
@@ -2147,233 +1467,10 @@ end
 # The boundary conditions that fix an operator's value at a boundary.
 const ValueFixingBoundaryCondition = Union{SetValue, SetGradient, SetCurl, SetDivergence}
 
-return_eltype(::SetBoundaryOperator, arg) = eltype(arg)
-fuses_into_stencils(::SetBoundaryOperator) = true
 return_space(::SetBoundaryOperator, arg) = Fields.shared_space(arg)
 
-# Whether an expression contains a SetBoundaryOperator, whose values at the
-# boundary can have other types than its eltype (e.g., a Contravariant3Vector
-# imposed on a Covariant3Vector flux).
-has_set_boundary_operator(_) = false
-has_set_boundary_operator(bc::Broadcast.Broadcasted) =
-    unrolled_any(has_set_boundary_operator, bc.args)
-has_set_boundary_operator(::StencilOperatorBroadcasted{<:SetBoundaryOperator}) = true
-@drop_recursion_limits has_set_boundary_operator
-
-# The type of the plain value that a SetValue or SetDivergence condition imposes
-# (see imposed_boundary_value): that of its value, or of the values of its field.
-imposed_value_type(bc::Union{SetValue, SetDivergence}) =
-    bc.val isa MaybeLazyField ? eltype(bc.val) : typeof(add_auto_broadcasters(bc.val))
-
-# The value that a boundary condition imposes in place of a value of type T (and
-# its type, for a condition value of type V). When T is tuple-valued (an
-# AutoBroadcaster, like the values of a NamedTuple-valued field in an operator),
-# the condition applies to each component, as in AutoBroadcaster arithmetic: a
-# value that is not tuple-valued (e.g., a Contravariant3Vector imposed on a
-# NamedTuple of fluxes) is copied into every component, and a tuple-valued one
-# is paired with the components. The imposed value then has the type of the
-# values it replaces, up to the axes of its tensors (which
-# MatrixFields.projected_operand unifies), as every value of a cached argument
-# must (see cached_arg).
-@inline imposed_value(::Type, value) = value
-@inline imposed_value(::Type{T}, value) where {T <: AutoBroadcaster} =
-    nested_broadcast((_, component) -> component, new(T), add_auto_broadcasters(value))
-imposed_type(::Type, ::Type{V}) where {V} = V
-imposed_type(::Type{T}, ::Type{V}) where {T <: AutoBroadcaster, V} =
-    typeof(imposed_value(T, new(V)))
-
-# The metric (see Geometry.projected_metric) that projecting the values imposed
-# by every SetBoundaryOperator in arg onto axes reads, combined over all of their
-# conditions (see Geometry.combine_projected_metrics): nothing when no imposed
-# value needs a metric (or arg has no such operator), and all of lg for a value
-# that is projected onto the operator's axis before it is imposed (SetGradient
-# and SetCurl). Together with the metric for the values of arg's eltype, this is
-# the metric for every value that arg can have (see
-# MatrixFields.projected_operand).
-imposed_values_metric(axes, _, lg) = nothing
-imposed_values_metric(axes, bc::Broadcast.Broadcasted, lg) = unrolled_mapreduce(
-    arg -> imposed_values_metric(axes, arg, lg),
-    (metric1, metric2) -> Geometry.combine_projected_metrics(metric1, metric2, lg),
-    bc.args;
-    init = nothing,
-)
-imposed_values_metric(
-    axes,
-    bc::StencilOperatorBroadcasted{<:SetBoundaryOperator},
-    lg,
-) = Geometry.combine_projected_metrics(
-    unrolled_mapreduce(
-        boundary_condition -> imposed_value_metric(axes, boundary_condition, lg),
-        (metric1, metric2) -> Geometry.combine_projected_metrics(metric1, metric2, lg),
-        values(bc.f.bcs);
-        init = nothing,
-    ),
-    imposed_values_metric(axes, bc.args[1], lg),
-    lg,
-)
-imposed_value_metric(axes, bc::Union{SetValue, SetDivergence}, lg) =
-    Geometry.projected_metric(axes, Val(imposed_value_type(bc)), lg)
-imposed_value_metric(_, _, lg) = Some(lg)
-
-# Whether every value that a SetBoundaryOperator in arg imposes is a plain value
-# of type T (see imposes_plain_value), the type of the values it replaces, so
-# that arg only has values of type T.
-imposes_only(_, ::Type) = true
-imposes_only(bc::Broadcast.Broadcasted, ::Type{T}) where {T} =
-    unrolled_all(arg -> imposes_only(arg, T), bc.args)
-imposes_only(bc::StencilOperatorBroadcasted{<:SetBoundaryOperator}, ::Type{T}) where {T} =
-    unrolled_all(
-        boundary_condition -> imposes_plain_value(boundary_condition, T),
-        values(bc.f.bcs),
-    ) && imposes_only(bc.args[1], T)
-@drop_recursion_limits imposed_values_metric, imposes_only
-
-stencil_interior_width(::SetBoundaryOperator, arg) = ((0, 0),)
-Base.@propagate_inbounds stencil_interior(
-    ::SetBoundaryOperator,
-    space,
-    idx,
-    arg,
-) = column_value(arg, space, idx)
-
-# An argument that does not allow branching (see allows_branching) is read at
-# every point, including the boundaries where its value is replaced, so that an
-# operator that reads this operator's result without branching (see
-# reads_without_branching) also reads the argument that way. So is an argument
-# without stencils (a field or a pointwise expression over fields) whose buffers
-# are not private to a thread (see has_private_buffers), as on GPUs, where the
-# threads of a column run the same instructions anyway: reading it before
-# branching on the point lets an operator issue the reads of every point in its
-# band together, since the compiler does not know the range of the point index
-# and cannot fold the branch, and only the two boundary points of each column
-# read a value that they discard. A stencil argument keeps the branch, which
-# skips its evaluation at the boundaries and lets the compiler fold the
-# stencil's own checks.
-Base.@propagate_inbounds @noconsts function stencil_value(
-    op::SetBoundaryOperator,
-    space,
-    idx,
-    arg,
-)
-    # A periodic column has no boundaries (and no boundary windows to look up).
-    Topologies.isperiodic(space) && return stencil_interior(op, space, idx, arg)
-    left_bc = get_boundary(op, left_boundary_window(space))
-    right_bc = get_boundary(op, right_boundary_window(space))
-    reads_first =
-        !allows_branching(arg) || (
-            !has_private_buffers(arg) &&
-            !has_stencils(arg) &&
-            imposes_plain_value(left_bc, eltype(arg)) &&
-            imposes_plain_value(right_bc, eltype(arg))
-        )
-    if reads_first
-        value = stencil_interior(op, space, idx, arg)
-        # The left (bottom) condition is selected last, so that it takes
-        # precedence on a column too short to separate the two windows.
-        value = boundary_select(
-            right_bc,
-            space,
-            right_idx(space),
-            should_call_right_boundary(idx, space, op, arg),
-            value,
-        )
-        return boundary_select(
-            left_bc,
-            space,
-            left_idx(space),
-            should_call_left_boundary(idx, space, op, arg),
-            value,
-        )
-    end
-    if should_call_left_boundary(idx, space, op, arg)
-        return stencil_left_boundary(op, left_bc, space, idx, arg)
-    elseif should_call_right_boundary(idx, space, op, arg)
-        return stencil_right_boundary(op, right_bc, space, idx, arg)
-    end
-    return stencil_interior(op, space, idx, arg)
-end
-
-# Whether bc imposes a plain value (SetValue or SetDivergence) whose type is T,
-# the type of the values it replaces, or no value at all. Such a value can be
-# selected with ifelse (see boundary_select); a value that has to be projected
-# (SetGradient or SetCurl), or that has another type than the values it
-# replaces, is applied with a branch, which is only worth taking after reading
-# the argument when the argument does not allow branching.
-@inline imposes_plain_value(::NullBoundaryCondition, ::Type) = true
-@inline imposes_plain_value(_, ::Type) = false
-@inline imposes_plain_value(bc::Union{SetValue, SetDivergence}, ::Type{T}) where {T} =
-    imposed_type(T, imposed_value_type(bc)) == T
-
-# The value of a SetBoundaryOperator at a point whose argument has already been
-# read (see stencil_value): the value that bc imposes at the boundary with
-# index boundary_idx replaces the argument's value where is_boundary holds. A
-# plain imposed value (SetValue or SetDivergence) of the same type as the
-# argument's values is selected with ifelse, so that the compiler does not sink
-# the read of the argument into a branch; it is computed at the boundary index,
-# where it is a constant or a value at the boundary level. A value that has to
-# be projected (SetGradient or SetCurl) or that has another type is selected
-# with a branch instead, and a missing condition imposes nothing.
-@inline boundary_select(::NullBoundaryCondition, _, _, _, value) = value
-Base.@propagate_inbounds boundary_select(bc, space, boundary_idx, is_boundary, value) =
-    is_boundary ? imposed_boundary_value(bc, space, boundary_idx, typeof(value)) : value
-Base.@propagate_inbounds function boundary_select(
-    bc::Union{SetValue, SetDivergence},
-    space,
-    boundary_idx,
-    is_boundary,
-    value,
-)
-    imposed = imposed_boundary_value(bc, space, boundary_idx, typeof(value))
-    return imposed isa typeof(value) ? ifelse(is_boundary, imposed, value) :
-           is_boundary ? imposed : value
-end
-
-# The value a `SetBoundaryOperator` imposes at a boundary. `SetGradient` and `SetCurl`
-# hold values in the axis the operator they were taken from writes its output in, so they
-# are projected onto that axis; `SetValue` and `SetDivergence` are imposed as given.
-# The value may be a constant, a field on the boundary level, or a field or lazy
-# broadcast over the whole space (see boundary_value).
-Base.@propagate_inbounds imposed_boundary_value(
-    bc::Union{SetValue, SetDivergence},
-    space,
-    idx,
-) = boundary_value(bc.val, space, idx)
-# SetCurl projects onto Contravariant12, not Contravariant123: CurlC2F's operator
-# matrix produces Contravariant12Vector entries (see `op_matrix_row_type` for
-# CurlFiniteDifferenceOperator), so a wider boundary value would make the
-# result a Union of the two vector types across the column.
-Base.@propagate_inbounds imposed_boundary_value(
-    bc::Union{SetGradient, SetCurl},
-    space,
-    idx,
-) =
-    Geometry.project(
-        bc isa SetGradient ? Geometry.Covariant3Axis() : Geometry.Contravariant12Axis(),
-        boundary_value(bc.val, space, idx),
-        Geometry.LocalGeometry(space, idx),
-    )
-# The value imposed in place of a value of type T (see imposed_value).
-Base.@propagate_inbounds imposed_boundary_value(bc, space, idx, ::Type{T}) where {T} =
-    imposed_value(T, imposed_boundary_value(bc, space, idx))
-
-for (stencil_boundary, boundary_idx) in
-    ((:stencil_left_boundary, :left_idx), (:stencil_right_boundary, :right_idx))
-    @eval Base.@propagate_inbounds function $stencil_boundary(
-        ::SetBoundaryOperator,
-        bc::ValueFixingBoundaryCondition,
-        space,
-        idx,
-        arg,
-    )
-        @boundscheck @assert idx == $boundary_idx(space)
-        return imposed_boundary_value(bc, space, idx, eltype(arg))
-    end
-end
 
 abstract type GradientOperator <: FiniteDifferenceOperator end
-
-return_eltype(::GradientOperator, arg) =
-    Geometry.gradient_result_type(Val((3,)), eltype(arg))
 
 """
     G = GradientF2C(;boundaryname=boundarycondition...)
@@ -2386,30 +1483,12 @@ Compute the gradient of a face-valued field `x`, returning a center-valued
 G(x)[i]^3 = x[i+\\tfrac{1}{2}] - x[i-\\tfrac{1}{2}]
 ```
 
-The usual division factor ``1 / \\Delta z`` of a first-order finite difference
-operator is accounted for in the `LocalVector` basis. Hence, users must cast the
-output of `GradientF2C` to a `UVector`, `VVector` or `WVector`, according to
-the type of domain on which the operator is defined.
+The division by ``\\Delta z`` happens in the conversion to a local basis, so the output must
+be cast to a `UVector`, `VVector` or `WVector`. Supported boundary conditions:
 
-The following boundary conditions are supported:
-
-  - By default (no boundary condition), the value of `x` at the boundary face
-    is used.
-  - [`SetValue(x₀)`](@ref): calculate the gradient assuming the value at the
-    boundary is `x₀`. For the left boundary, this becomes:
-
-```math
-G(x)[1]³ = x[1+\\tfrac{1}{2}] - x₀
-```
-
-  - [`SetGradient(v₀)`](@ref): set the value of the gradient at the center
-    closest to the boundary to be `v₀`. For the left boundary, this becomes:
-
-```math
-G(x)[1] = v₀
-```
-
-As with [`GradientC2F`](@ref), `v₀` is projected onto the covariant 3 axis.
+  - [`SetValue(x₀)`](@ref): the value at the boundary face is `x₀`, e.g.
+    ``G(x)[1]^3 = x[1+\\tfrac{1}{2}] - x₀``. Without a condition, it is `x` there.
+  - [`SetGradient(v₀)`](@ref): ``G(x)[1] = v₀``, projected onto the covariant 3 axis.
 """
 struct GradientF2C{BCS} <: GradientOperator
     bcs::BCS
@@ -2422,8 +1501,6 @@ end
 
 return_space(::GradientF2C, arg) = f2c_space(arg)
 
-stencil_interior_width(::GradientF2C, arg) = ((-half, half),)
-
 """
     G = GradientC2F(;boundaryname=boundarycondition...)
     G.(x)
@@ -2435,30 +1512,18 @@ Compute the gradient of a center-valued field `x`, returning a face-valued
 G(x)[i]^3 = x[i+\\tfrac{1}{2}] - x[i-\\tfrac{1}{2}]
 ```
 
-The following boundary conditions are supported:
+Supported boundary conditions:
 
-  - [`SetValue(x₀)`](@ref): calculate the gradient assuming the value at the
-    boundary is `x₀`. For the left boundary, this becomes:
-    ```math
-    G(x)[\\tfrac{1}{2}]^3 = 2 (x[1] - x₀)
-    ```
-  - [`SetGradient(v₀)`](@ref): set the value of the gradient at the boundary to be
-    `v₀`. For the left boundary, this becomes:
-    ```math
-    G(x)[\\tfrac{1}{2}] = v₀
-    ```
+  - [`SetValue(x₀)`](@ref): the value at the boundary is `x₀`, e.g.
+    ``G(x)[\\tfrac{1}{2}]^3 = 2 (x[1] - x₀)``.
+  - [`SetGradient(v₀)`](@ref): ``G(x)[\\tfrac{1}{2}] = v₀``.
 
 !!! note
 
     `v₀` is projected onto the covariant 3 axis, so it prescribes
-    ``\\partial x / \\partial \\xi^3``, the derivative along the third
-    coordinate line. On a terrain-following grid the boundary is the coordinate
-    surface ``\\xi^3`` = const, whose normal derivative is the contravariant 3
-    component ``g^{31} \\partial_1 x + g^{32} \\partial_2 x + g^{33} \\partial_3 x``.
-    The two differ wherever ``g^{31}`` or ``g^{32}`` is nonzero, so
-    `SetGradient(Covariant3Vector(0))` is a zero normal derivative only where
-    the boundary is flat; elsewhere the value that gives one is
-    ``-(g^{31} \\partial_1 x + g^{32} \\partial_2 x) / g^{33}``.
+    ``\\partial x / \\partial \\xi^3``. On a terrain-following grid, the normal
+    derivative is ``g^{31} \\partial_1 x + g^{32} \\partial_2 x + g^{33} \\partial_3 x``,
+    which is zero for ``v₀ = -(g^{31} \\partial_1 x + g^{32} \\partial_2 x) / g^{33}``.
 """
 struct GradientC2F{BC} <: GradientOperator
     bcs::BC
@@ -2471,12 +1536,7 @@ end
 
 return_space(::GradientC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::GradientC2F, arg) = ((-half, half),)
-
 abstract type DivergenceOperator <: FiniteDifferenceOperator end
-
-return_eltype(::DivergenceOperator, arg) =
-    Geometry.divergence_result_type(eltype(arg))
 
 """
     D = DivergenceF2C(;boundaryname=boundarycondition...)
@@ -2492,51 +1552,31 @@ D(v)[i] = (Jv³[i+\\tfrac{1}{2}] - Jv³[i-\\tfrac{1}{2}]) / J[i]
 where `Jv³` is the Jacobian multiplied by the third contravariant component of
 `v`.
 
-The following boundary conditions are supported:
+Supported boundary conditions:
 
-  - By default (no boundary condition), the value of `v` at the boundary face
-    is used.
-  - [`SetValue(v₀)`](@ref): calculate the divergence assuming the value at the
-    boundary is `v₀`. For the left boundary, this becomes:
-
-```math
-D(v)[1] = (Jv³[1+\\tfrac{1}{2}] - Jv³₀) / J[1]
-```
-
-  - [`SetDivergence(d₀)`](@ref SetDivergence): set the divergence at the cell
-    center closest to the boundary to be `d₀`. For the left boundary, this
-    becomes:
-
-```math
-D(v)[1] = d₀
-```
-
-  - [`Extrapolate()`](@ref Extrapolate), equivalently [`Outflow()`](@ref):
-    set the value at the center closest to the boundary to be the same as the
-    neighbouring interior value. For the left boundary, this becomes:
-
-```math
-D(v)[1] = D(v)[2]
-```
+  - [`SetValue(v₀)`](@ref): the value at the boundary face is `v₀`, e.g.
+    ``D(v)[1] = (Jv³[1+\\tfrac{1}{2}] - Jv³₀) / J[1]``. Without a condition, it is `v`
+    there.
+  - [`SetDivergence(d₀)`](@ref SetDivergence): ``D(v)[1] = d₀``.
+  - [`Extrapolate()`](@ref Extrapolate) ([`Outflow()`](@ref)), deprecated:
+    ``D(v)[1] = D(v)[2]``.
 """
 struct DivergenceF2C{BCS} <: DivergenceOperator
     bcs::BCS
-    function DivergenceF2C(; kwargs...)
-        assert_valid_bcs(
-            "DivergenceF2C",
-            kwargs,
-            Union{SetValue, SetDivergence, Extrapolate},
-        )
-        new{typeof(NamedTuple(kwargs))}(NamedTuple(kwargs))
+    function DivergenceF2C(bcs)
+        assert_valid_bcs("DivergenceF2C", bcs, Union{SetValue, SetDivergence, Extrapolate})
+        new{typeof(NamedTuple(bcs))}(NamedTuple(bcs))
     end
-    DivergenceF2C(bcs) = DivergenceF2C(; bcs...)
+end
+function DivergenceF2C(; kwargs...)
+    unrolled_any(Base.Fix2(isa, Extrapolate), values(kwargs)) && Base.depwarn(
+        "The Extrapolate (Outflow) condition of DivergenceF2C is deprecated",
+        :DivergenceF2C,
+    )
+    return DivergenceF2C(NamedTuple(kwargs))
 end
 
 return_space(::DivergenceF2C, arg) = f2c_space(arg)
-
-stencil_interior_width(::DivergenceF2C, arg) = ((-half, half),)
-# Any Extrapolate order copies the closest interior output (see MatrixFields.op_matrix_row).
-boundary_width(::DivergenceF2C, ::Extrapolate, args...) = 1
 
 """
     D = DivergenceC2F(;boundaryname=boundarycondition...)
@@ -2552,17 +1592,11 @@ D(v)[i] = (Jv³[i+\\tfrac{1}{2}] - Jv³[i-\\tfrac{1}{2}]) / J[i]
 where `Jv³` is the Jacobian multiplied by the third contravariant component of
 `v`.
 
-The following boundary conditions are supported:
+Supported boundary conditions:
 
-  - [`SetValue(v₀)`](@ref): calculate the divergence assuming the value at the
-    boundary is `v₀`. For the left boundary, this becomes:
-    ```math
-    D(v)[\\tfrac{1}{2}] = 2 (Jv³[1] - Jv³₀) / J[\\tfrac{1}{2}]
-    ```
-  - [`SetDivergence(x)`](@ref): set the value of the divergence at the boundary to be `x`.
-    ```math
-    D(v)[\\tfrac{1}{2}] = x
-    ```
+  - [`SetValue(v₀)`](@ref): the value at the boundary is `v₀`, e.g.
+    ``D(v)[\\tfrac{1}{2}] = 2 (Jv³[1] - Jv³₀) / J[\\tfrac{1}{2}]``.
+  - [`SetDivergence(x)`](@ref): ``D(v)[\\tfrac{1}{2}] = x``.
 """
 struct DivergenceC2F{BC} <: DivergenceOperator
     bcs::BC
@@ -2575,23 +1609,15 @@ end
 
 return_space(::DivergenceC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::DivergenceC2F, arg) = ((-half, half),)
-
 abstract type CurlFiniteDifferenceOperator <: FiniteDifferenceOperator end
-
-return_eltype(::CurlFiniteDifferenceOperator, arg) =
-    Geometry.curl_result_type(Val((3,)), eltype(arg))
 
 """
     C = CurlC2F(;boundaryname=boundarycondition...)
     C.(v)
 
 Compute the vertical-derivative contribution to the curl of a center-valued
-covariant vector field `v`. It acts on the horizontal covariant components of
-`v` (that is, it only depends on ``v₁`` and ``v₂``), and returns a face-valued
-horizontal contravariant vector field (that is, ``C(v)³ = 0``).
-
-Specifically it approximates:
+covariant vector field `v` from its components ``v₁`` and ``v₂``, as a face-valued
+horizontal contravariant vector field:
 
 ```math
 \\begin{align*}
@@ -2609,21 +1635,16 @@ C(v)[i]^2 &= \\frac{1}{J[i]}  (v₁[i+\\tfrac{1}{2}] - v₁[i-\\tfrac{1}{2}])
 \\end{align*}
 ```
 
-where ``v₁`` and ``v₂`` are the 1st and 2nd covariant components of ``v``, and
-``J`` is the Jacobian determinant.
+where ``J`` is the Jacobian determinant. Supported boundary conditions:
 
-The following boundary conditions are supported:
-
-  - [`SetValue(v₀)`](@ref): calculate the curl assuming the value of ``v`` at the
-    boundary is `v₀`. For the left boundary, this becomes:
+  - [`SetValue(v₀)`](@ref): the value of ``v`` at the boundary is `v₀`, e.g.
     ```math
     \\begin{align*}
     C(v)[\\tfrac{1}{2}]^1 &= -\\frac{2}{J[\\tfrac{1}{2}]} (v₂[1] - (v₀)₂) \\\\
     C(v)[\\tfrac{1}{2}]^2 &= \\frac{2}{J[\\tfrac{1}{2}]} (v₁[1] - (v₀)₁)
     \\end{align*}
     ```
-  - [`SetCurl(v⁰)`](@ref): enforce the curl operator output at the boundary to be
-    the contravariant vector `v⁰`.
+  - [`SetCurl(v⁰)`](@ref): the curl at the boundary is the contravariant vector `v⁰`.
 """
 struct CurlC2F{BC} <: CurlFiniteDifferenceOperator
     bcs::BC
@@ -2636,100 +1657,263 @@ end
 
 return_space(::CurlC2F, arg) = c2f_space(arg)
 
-stencil_interior_width(::CurlC2F, arg) = ((-half, half),)
+# A linear operator is its coefficients (see coefficient_row) times the values of the
+# Stencil of its operand (see operand_stencil), as in its matrix (see FDOperatorMatrix),
+# with the conditions that fix its result imposed afterwards. Divergences and curls multiply
+# projected operands (see projected_operand). The deprecated Extrapolate conditions of
+# DivergenceF2C copy the values next to the boundary centers.
+const LinearOperator =
+    Union{InterpolationOperator, GradientOperator, DivergenceOperator, CurlC2F}
+@noconsts function operator_broadcasted(_, op::LinearOperator, args)
+    space = Fields.shared_space(last(args))
+    axes = projection_axes(op)
+    x = set_boundaries(fixed_bcs(op), last(args))
+    x = isnothing(axes) ? x : projected_operand(axes, Fields.local_geometry_field(space), x)
+    paddings =
+        isnothing(axes) || op isa DivergenceF2C ? op.bcs :
+        projected_setvalues(axes, op, space)
+    (lg, a...) = row_args(op, space, Base.front(args)...)
+    result = stencil_broadcasted(
+        linear_value,
+        (op,),
+        stencil_broadcasted(operand_stencil(op, paddings), x),
+        isnothing(axes) ? (one(Spaces.undertype(space)),) : lg,
+        a...,
+    )
+    op isa DivergenceF2C &&
+        (result = copied_boundaries(op, result, Spaces.center_space(space)))
+    return set_boundaries(result_bcs(op), result)
+end
+projection_axes(_) = nothing
+projection_axes(::DivergenceOperator) = Geometry.Contravariant3Axis()
+projection_axes(::CurlC2F) = Geometry.Covariant12Axis()
 
-# SetValue stencils of the center-to-face operators.
-#
-# A SetValue on GradientC2F, DivergenceC2F, CurlC2F or UpwindBiasedProductC2F makes the
-# boundary face an affine function of the argument at the closest center (e.g., G(x)[1/2] =
-# 2 (x[1] - x₀)). Their other conditions either fix the output, which a SetBoundaryOperator
-# imposes on their matrix products, or reconstruct ghost points in their matrix rows (see
-# MatrixFields.operator_broadcasted), but a SetBoundaryOperator would have to evaluate the
-# argument a second time for a SetValue, materializing a lazy argument (or, on GPUs, reading
-# the registers of other threads). So these operators need
-# SetValue methods of their own: with a SetValue, they remain stencils, whose boundary
-# stencils below read the same (cached) argument as their interior stencils (the rows of
-# their matrices; see MatrixFields).
-const SetValueC2FOperator =
-    Union{GradientC2F, DivergenceC2F, CurlC2F, UpwindBiasedProductC2F}
-has_setvalue_stencil(op) =
-    op isa SetValueC2FOperator && unrolled_any(Base.Fix2(isa, SetValue), op.bcs)
+# The contravariant3 velocity is projected lazily: caching it would let more Stencils share
+# compiled code, but it makes fused kernels slower.
+@noconsts function operator_broadcasted(_, op::AdvectionOperator, args)
+    (v, x) = args
+    v³ = contravariant3_broadcasted(v)
+    velocity =
+        advection_velocity_width(op) isa Val{:neighboring} ?
+        stencil_broadcasted(Stencil{-1, 1}(Extrapolate()), v³) : v³
+    advected = stencil_broadcasted(operand_stencil(op, op.bcs), x)
+    return stencil_broadcasted(
+        (op,),
+        velocity,
+        advected,
+        Base.tail(Base.tail(args))...,
+    ) do op, v³, x, params...
+        @inline
+        @noconsts
+        v³s = advection_velocity_width(op) isa Val{:neighboring} ? (v³...,) : (v³,)
+        xs = (x...,)
 
-# At the left boundary face, the value below the face is the prescribed one and the value
-# above it is the closest center's, and vice versa at the right one. Extrapolate, which only
-# UpwindBiasedProductC2F accepts, prescribes the closest center's value (the only one in
-# range of any order), and the other conditions impose the output.
-for (stencil_boundary, offset, row_values) in (
-    (:stencil_left_boundary, half, (:outer, :idx, :inner, :inner_idx)),
-    (:stencil_right_boundary, -half, (:inner, :inner_idx, :outer, :idx)),
-)
-    @eval begin
-        Base.@propagate_inbounds function $stencil_boundary(
-            op::SetValueC2FOperator,
-            bc::Union{SetValue, Extrapolate},
-            space,
-            idx,
-            args...,
-        )
-            inner_idx = idx + $offset
-            inner = column_value(last(args), space, inner_idx)
-            outer = bc isa SetValue ? boundary_value(bc.val, space, idx) : inner
-            return setvalue_row(op, space, idx, $(row_values...), Base.front(args)...)
-        end
-        Base.@propagate_inbounds $stencil_boundary(
-            op::SetValueC2FOperator,
-            bc::Union{SetGradient, SetDivergence, SetCurl},
-            space,
-            idx,
-            args...,
-        ) = imposed_boundary_value(bc, space, idx, return_eltype(op, args...))
+        # A velocity component times an advected one, whatever the extra parameters.
+        T = typeof(first(v³s) * (op isa FCTZalesak ? first(first(xs)) : first(xs)))
+        return Geometry.Contravariant3Vector(1) * convert(T, op(v³s..., xs..., params...))
     end
 end
 
-# The value at the boundary face idx, given the values below and above it and their indices.
-Base.@propagate_inbounds setvalue_row(::GradientC2F, space, idx, x⁻, _, x⁺, _) =
-    Geometry.Covariant3Vector(2 * (x⁺ - x⁻))
-Base.@propagate_inbounds setvalue_row(::DivergenceC2F, space, idx, v⁻, idx⁻, v⁺, idx⁺) =
+# The coefficients of op times the values x of its Stencil, as in a band matrix product,
+# with the adjoints of the values for a gradient (whose rows hold vectors) and of the
+# product for a divergence (whose rows hold covectors).
+@inline linear_value(op, x, a...) = row_product(coefficient_row(op, a...), x)
+@inline linear_value(op::GradientOperator, x, a...) =
+    row_product(coefficient_row(op, a...), map(adjoint, x))
+@inline linear_value(op::DivergenceOperator, x, a...) =
+    adjoint(row_product(coefficient_row(op, a...), x))
+@inline row_product(row, x) = +(map(*, row, x)...)
+
+# The arguments of the coefficients of op after args on the operand space space: the local
+# geometry of its result space, and the Stencil of its weights, the contravariant3 velocity,
+# the Stencil of the Jacobians (0 beyond the SetValue conditions of DivergenceC2F), or a
+# Stencil that is false beyond the ends for GradientC2F and CurlC2F with SetValue conditions.
+@noconsts row_args(op, space, args...) = (
+    Fields.local_geometry_field(coefficient_space(op, space)),
+    other_row_args(op, space, args...)...,
+)
+coefficient_space(_, space) =
+    Spaces.staggering(space) isa Spaces.CellCenter ? Spaces.face_space(space) :
+    Spaces.center_space(space)
+coefficient_space(::SetBoundaryOperator, space) = space
+other_row_args(_, _) = ()
+@noconsts other_row_args(op::WeightedInterpolationOperator, _, weights) =
+    (stencil_broadcasted(operand_stencil(op, op.bcs), weights),)
+@noconsts other_row_args(::LinearAdvectionOperator, _, velocity) =
+    (contravariant3_broadcasted(velocity),)
+@noconsts other_row_args(op::DivergenceOperator, space) = (
+    stencil_broadcasted(
+        with_first_field(Stencil{-half, half}(Extrapolate()), zeroed_setvalues(op)),
+        Fields.local_geometry_field(space).J,
+    ),
+)
+@noconsts other_row_args(op::Union{GradientC2F, CurlC2F}, space) =
+    isempty(zeroed_setvalues(op)) ? () :
     (
-        Geometry.Jcontravariant3(v⁺, Geometry.LocalGeometry(space, idx⁺)) -
-        Geometry.Jcontravariant3(v⁻, Geometry.LocalGeometry(space, idx⁻))
-    ) * 2 / Geometry.LocalGeometry(space, idx).J
-Base.@propagate_inbounds function setvalue_row(::CurlC2F, space, idx, u⁻, _, u⁺, _)
-    Δu = u⁺ - u⁻
-    J = Geometry.LocalGeometry(space, idx).J
-    return Geometry.Contravariant12Vector(
-        -2 * Δu.components.data.:2 / J,
-        2 * Δu.components.data.:1 / J,
+        stencil_broadcasted(
+            Stencil{-half, half}(SetValue(zero)),
+            stencil_broadcasted(Returns(true), Fields.local_geometry_field(space)),
+        ),
     )
+
+# The SetValue conditions of op with zero values, which pad the Jacobians of DivergenceC2F.
+zeroed_setvalues(_) = (;)
+zeroed_setvalues(op::Union{GradientC2F, DivergenceC2F, CurlC2F}) =
+    map(Returns(SetValue(zero)), filter_bcs(Base.Fix2(isa, SetValue), op.bcs))
+
+# The coefficients of a linear operator op at a point with local geometry lg (or a number of
+# its float type) and the values a of its other row_args.
+@inline coefficient_row(::Union{BottomBiasedC2F, BottomBiasedF2C}, lg) =
+    BandMatrixRow{-half}(one_coefficient(lg))
+@inline coefficient_row(::Union{TopBiasedC2F, TopBiasedF2C}, lg) =
+    BandMatrixRow{half}(one_coefficient(lg))
+@inline coefficient_row(::InterpolationOperator, lg) =
+    BidiagonalMatrixRow(one_coefficient(lg), one_coefficient(lg)) / 2
+@inline coefficient_row(::WeightedInterpolationOperator, _, w) =
+    BidiagonalMatrixRow(w[-half], w[half]) / (w[-half] + w[half])
+@inline coefficient_row(::SetBoundaryOperator, lg) = DiagonalMatrixRow(one_coefficient(lg))
+@inline coefficient_row(op::LinearAdvectionOperator, _, v³) =
+    BandMatrixRow{op isa UpwindBiasedProductC2F ? -half : -half - 1}(
+        map(Geometry.Contravariant3Vector, upwind_coefficients(op, v³))...,
+    )
+@inline function coefficient_row(op::GradientOperator, lg, a...)
+    e³ = Geometry.Covariant3Vector(one_coefficient(lg))
+    return doubled_at_setvalues(op, BidiagonalMatrixRow(-e³, e³), a...)
 end
-Base.@propagate_inbounds setvalue_row(
-    ::UpwindBiasedProductC2F,
-    space,
-    idx,
-    x⁻,
-    _,
-    x⁺,
-    _,
-    velocity,
-) = Geometry.Contravariant3Vector(
-    upwind_biased_product(ct3_data(velocity, space, idx), x⁻, x⁺),
+@inline coefficient_row(op::CurlC2F, lg, a...) =
+    doubled_at_setvalues(op, BidiagonalMatrixRow(-εⁱʲ, εⁱʲ) * lg.invJ, a...)
+@inline function coefficient_row(op::DivergenceOperator, lg, J)
+    J′ = isempty(zeroed_setvalues(op)) ? J : map(j -> ifelse(iszero(j), lg.J, j), J)
+    row =
+        BidiagonalMatrixRow(
+            -Geometry.Covariant3Vector(J′[-half])',
+            Geometry.Covariant3Vector(J′[half])',
+        ) * lg.invJ
+    return doubled_at_setvalues(op, row, J)
+end
+@inline one_coefficient(lg::Number) = one(lg)
+@inline one_coefficient(lg) = one(Geometry.undertype(typeof(lg)))
+
+# A derivative from centers to faces with SetValue conditions has twice its coefficients at
+# the boundary faces, half a cell from the closest centers, where the Stencil a is 0 beyond.
+@inline doubled_at_setvalues(op, row, a...) =
+    isempty(zeroed_setvalues(op)) ? row :
+    (2 - (!iszero(a[1][-half]) & !iszero(a[1][half]))) * row
+
+# The Stencil of the operand of a linear or advection operator op, padded by its conditions in
+# bcs that are not fixed values of its result or operand (see result_bcs and fixed_bcs), and
+# elsewhere by NaNs, or by zeros for a biased interpolation, which is 0 where it reads no value
+# in the column (like its matrix product). Extrapolate{0} is the default padding of the
+# advected values, so it is left out of their types.
+@noconsts operand_stencil(op, bcs) =
+    with_first_field(unpadded_stencil(op), filter_bcs(Base.Fix1(pads_operand, op), bcs))
+unpadded_stencil(_) = Stencil{-half, half}()
+unpadded_stencil(::Union{BottomBiasedC2F, BottomBiasedF2C}) =
+    Stencil{-half, -half}(SetValue(zero))
+unpadded_stencil(::Union{TopBiasedC2F, TopBiasedF2C}) = Stencil{half, half}(SetValue(zero))
+unpadded_stencil(::AdvectionOperator) = Stencil{-half - 1, half + 1}(Extrapolate())
+unpadded_stencil(::UpwindBiasedProductC2F) = Stencil{-half, half}(Extrapolate())
+unpadded_stencil(::SetBoundaryOperator) = Stencil{0, 0}()
+pads_operand(_, _) = false
+pads_operand(::AdvectionOperator, bc) = !(bc isa Extrapolate{0})
+pads_operand(::InterpolationOperator, bc) = bc isa Extrapolate
+pads_operand(::Union{GradientC2F, DivergenceC2F, CurlC2F}, bc) = bc isa SetValue
+
+# The conditions of a linear operator that fix its result, and those that fix its operand.
+result_bcs(op) = filter_bcs(op.bcs) do bc
+    bc isa Union{SetGradient, SetDivergence, SetCurl} ||
+        bc isa SetValue && op isa Union{InterpolationOperator, SetBoundaryOperator}
+end
+fixed_bcs(_) = (;)
+fixed_bcs(op::Union{GradientF2C, DivergenceF2C}) =
+    filter_bcs(Base.Fix2(isa, SetValue), op.bcs)
+
+# arg with its values at the boundaries fixed by the conditions bcs.
+set_boundaries(bcs, arg) =
+    isempty(bcs) ? arg : stencil_broadcasted(SetBoundaryOperator(bcs), arg)
+
+# The values of D on the center space cspace, with the values at the boundary centers where
+# op has Extrapolate conditions replaced by the values next to them, or the rows of the matrix
+# that replaces them if D is nothing.
+@noconsts function copied_boundaries(op, D, cspace)
+    copied =
+        map(Returns(SetValue(zero)), filter_bcs(Base.Fix2(isa, Extrapolate), op.bcs))
+    isempty(copied) && return D
+    in_column = stencil_broadcasted(
+        with_first_field(Stencil{-1, 1}(Extrapolate()), copied),
+        stencil_broadcasted(Returns(true), Fields.local_geometry_field(cspace)),
+    )
+    isnothing(D) && return stencil_broadcasted(in_column) do m
+        @inline
+        BandMatrixRow{-1}(m[-1] & !m[1], m[-1] == m[1], !m[-1] & m[1])
+    end
+    return stencil_broadcasted(
+        in_column,
+        stencil_broadcasted(Stencil{-1, 1}(Extrapolate()), D),
+    ) do m, D
+        @inline
+        ifelse(m[-1], ifelse(m[1], D[0], D[-1]), D[1])
+    end
+end
+
+# The Levi-Civita symbol of the horizontal contravariant axes.
+const εⁱʲ = Geometry.Tensor(
+    SMatrix{2, 2}(0, 1, -1, 0),
+    (Geometry.Contravariant12Axis(), Geometry.Contravariant12Axis()),
 )
 
-# Unlike other advection operators, UpwindBiasedProductC2F is only a stencil with a SetValue,
-# so its boundary faces branch to the stencils above (and it reads its argument with
-# branching), where any Extrapolate order only changes the boundary face.
-Base.@propagate_inbounds @noconsts stencil_value(
-    op::UpwindBiasedProductC2F,
-    space,
-    idx,
-    args...,
-) = invoke(stencil_value, Tuple{Any, Any, Any, Vararg{Any}}, op, space, idx, args...)
-reads_without_branching(::UpwindBiasedProductC2F) = false
-boundary_width(::UpwindBiasedProductC2F, ::Extrapolate, args...) = 1
+# The SetValue conditions of op on an operand on space (none on a periodic column), with their
+# values projected onto axes (see projected_operand) at their boundary faces.
+@noconsts function projected_setvalues(axes, op, space)
+    Topologies.isperiodic(space) && return (;)
+    setvalues = filter_bcs(Base.Fix2(isa, SetValue), op.bcs)
+    fspace = Spaces.face_space(space)
+    mapped = unrolled_map(keys(setvalues)) do name
+        idx =
+            name == Spaces.left_boundary_name(fspace) ? left_idx(fspace) : right_idx(fspace)
+        lg = Fields.local_geometry_field(Spaces.level(fspace, idx))
+        val = setvalues[name].val
+        val isa Function && return setvalues[name]
+        value = projected_operand(axes, lg, val isa MaybeLazyField ? val : (val,))
+        SetValue(value isa MaybeLazyField ? value : only(Base.materialize(value)))
+    end
+    return NamedTuple{keys(setvalues)}(mapped)
+end
 
-# Split the user-provided boundary values into the values at the space's left
-# (bottom) and right (top) boundaries, validating the boundary names.
-# Names are in the topology's type, so the check folds away and the message is @generated.
+"""
+    projected_operand(axes, lg, arg)
+
+Return `arg` with its values projected by `Geometry.project_for_mul` onto `axes` (once per
+evaluation), reading only the metric that they need from the local geometry field `lg`, or
+`arg` itself if no value changes its type, unless `arg` imposes values on a cached argument
+with a `SetBoundaryOperator`, which then imposes them once instead of at every read.
+"""
+@inline function projected_operand(axes, lg, arg)
+    et_arg = eltype(Base.Broadcast.broadcastable(arg))
+    et_arg == Union{} && return arg
+    metric = Geometry.projection_metric(axes, projected_type(et_arg), lg)
+    projected_arg =
+        isnothing(metric) ?
+        Base.Broadcast.broadcasted(Base.Fix2(ProjectForMul(axes), nothing), arg) :
+        Base.Broadcast.broadcasted(ProjectForMul(axes), arg, metric)
+    imposes_on_cache =
+        arg isa Broadcast.Broadcasted && arg.f isa SetBoundaryOperator && is_cached_arg(arg)
+    return eltype(projected_arg) == et_arg && !imposes_on_cache ? arg : projected_arg
+end
+
+# The type of the values that a projection maps in a value of type T: T, or the type of the
+# entries of a row of a matrix field, which products of matrix fields project.
+projected_type(::Type{T}) where {T} = T
+projected_type(::Type{<:BandMatrixRow{<:Any, <:Any, T}}) where {T} = T
+
+# Projection of every value of an operand, or of every entry of a row of a matrix field.
+struct ProjectForMul{A}
+    axes::A
+end
+@inline (f::ProjectForMul)(value, lg) = Geometry.project_for_mul(f.axes, value, lg)
+@inline (f::ProjectForMul)(row::BandMatrixRow, lg) = map(value -> f(value, lg), row)
+
+# The boundary names of space and the values at them, checking the names.
 @inline function dirichlet_boundary_values(f, space, boundary_values)
     names =
         (Spaces.left_boundary_name(space), Spaces.right_boundary_name(space))
@@ -2776,14 +1960,9 @@ value of `x` prescribed to be `x₀` at each named boundary face: the same as
 `GradientC2F(<boundary_name> = SetValue(x₀)...).(x)`, materialized on the face
 space.
 
-`x` must have a scalar eltype. Each boundary value may be a number, a `Field`
-(on the corresponding boundary level of `x`'s space, or on a whole space, of
-which only the level closest to the boundary is read), or an unmaterialized
-lazy broadcast of such fields; a boundary value that is already a
-[`VerticalBoundaryCondition`](@ref) (e.g. a `SetGradient`) is instead applied
-as given, so a Dirichlet value on one boundary can be combined with an
-explicit condition on the other; and a boundary without a prescribed value is
-computed as by `GradientC2F` without a boundary condition there.
+`x` must have a scalar eltype. Each boundary value may be a number, a `Field` on the
+boundary level or on a whole space (read at the boundary), or a lazy broadcast of such
+fields. A [`VerticalBoundaryCondition`](@ref) (e.g. a `SetGradient`) is applied as given.
 """
 gradient_c2f_dirichlet(x; boundary_values...) =
     dirichlet_helper(gradient_c2f_dirichlet, GradientC2F, x; boundary_values...)
@@ -2796,15 +1975,10 @@ field `v` at faces, with the value of `v` prescribed to be `v₀` at each named
 boundary face: the same as `DivergenceC2F(<boundary_name> = SetValue(v₀)...).(v)`,
 materialized on the face space.
 
-Each boundary value may be an axis tensor such as `Geometry.WVector(0.0)` (a
-number is not meaningful here), a `Field` of such values (on the corresponding
-boundary level, or on a whole space, of which only the level closest to the
-boundary is read), or an unmaterialized lazy broadcast of such fields. A
-boundary value that is already a [`VerticalBoundaryCondition`](@ref) (one
-accepted by [`SetBoundaryOperator`](@ref), e.g. a `SetValue` or
-`SetDivergence` of the result) is instead imposed as given on the result with
-a `SetBoundaryOperator`, and a boundary without a prescribed value is computed
-as by `DivergenceC2F` without a boundary condition there.
+Each boundary value may be an axis tensor such as `Geometry.WVector(0.0)`, a `Field` of
+them on the boundary level or on a whole space (read at the boundary), or a lazy broadcast
+of such fields. A [`VerticalBoundaryCondition`](@ref) (e.g. a `SetDivergence`) is imposed
+on the result with a [`SetBoundaryOperator`](@ref).
 """
 divergence_c2f_dirichlet(v; boundary_values...) =
     dirichlet_helper(divergence_c2f_dirichlet, DivergenceC2F, v; boundary_values...)
@@ -2818,14 +1992,10 @@ covariant vector field `u` at faces, with the value of `u` prescribed to be
 `CurlC2F(<boundary_name> = SetValue(u₀)...).(u)`, materialized on the face
 space.
 
-Each boundary value must have the covariant 1 and 2 components of `eltype(u)`
-(e.g. a `Geometry.Covariant12Vector`), and may be an axis tensor, a `Field` of
-such values (on the corresponding boundary level, or on a whole space, of
-which only the level closest to the boundary is read), or an unmaterialized
-lazy broadcast of such fields. A boundary value that is already a
-[`VerticalBoundaryCondition`](@ref) (e.g. a `SetCurl`) is instead applied as
-given, and a boundary without a prescribed value is computed as by `CurlC2F`
-without a boundary condition there.
+Each boundary value must have the covariant 1 and 2 components of `eltype(u)` (e.g. a
+`Geometry.Covariant12Vector`), and may be an axis tensor, a `Field` of them on the boundary
+level or on a whole space (read at the boundary), or a lazy broadcast of such fields. A
+[`VerticalBoundaryCondition`](@ref) (e.g. a `SetCurl`) is applied as given.
 """
 curl_c2f_dirichlet(u; boundary_values...) =
     dirichlet_helper(curl_c2f_dirichlet, CurlC2F, u; boundary_values...)
@@ -2839,14 +2009,10 @@ boundary prescribed to be `x₀`: the same as
 `UpwindBiasedProductC2F(<boundary_name> = SetValue(x₀)...).(v, x)`,
 materialized on the face space.
 
-Each boundary value may be a number, a `Field` (on the corresponding boundary
-level of `x`'s space, or on a whole space, of which only the level closest to
-the boundary is read), or an unmaterialized lazy broadcast of such fields; a
-boundary value that is already a [`VerticalBoundaryCondition`](@ref) (one
-accepted by [`SetBoundaryOperator`](@ref), e.g. a `SetValue` of the flux) is
-instead imposed as given on the result with a `SetBoundaryOperator`; and a
-boundary without a prescribed value is computed as by `UpwindBiasedProductC2F`
-without a boundary condition there.
+Each boundary value may be a number, a `Field` on the boundary level or on a whole space
+(read at the boundary), or a lazy broadcast of such fields. A
+[`VerticalBoundaryCondition`](@ref) (e.g. a `SetValue` of the flux) is imposed on the
+result with a [`SetBoundaryOperator`](@ref).
 """
 upwind_biased_product_c2f_dirichlet(v, x; boundary_values...) = dirichlet_helper(
     upwind_biased_product_c2f_dirichlet,
@@ -2902,55 +2068,39 @@ Base.Broadcast.broadcasted(op::DirichletOperator{Op}, args...) where {Op} =
 Finite-difference operator returning, at each cell center, the difference
 `ᶠx[k + 1/2] - ᶠx[k - 1/2]` of the scalar or `SVector`-valued face `Fields.Field` `ᶠx`
 across the cell, without metric factors or boundary conditions. Applied to an extensive
-face flux `JF`, it gives the flux divergence times the cell Jacobian. It reads `ᶠx` once
-per level in fused `DataLayouts.foreach_column` kernels.
-
-For a scalar field, the result equals the covariant component of [`GradientF2C`](@ref)
-without boundary conditions, which is not defined for `SVector`-valued fields.
+face flux `JF`, it gives the flux divergence times the cell Jacobian. For a scalar field,
+it is the covariant component of [`GradientF2C`](@ref).
 """
 struct FaceDifferenceF2C <: FiniteDifferenceOperator end
 
 return_space(::FaceDifferenceF2C, ᶠx) = f2c_space(ᶠx)
-return_eltype(::FaceDifferenceF2C, ᶠx) = eltype(ᶠx)
-stencil_interior_width(::FaceDifferenceF2C, ᶠx) = ((-half, half),)
-reads_without_branching(::FaceDifferenceF2C) = true
-Base.@propagate_inbounds @noconsts stencil_value(op::FaceDifferenceF2C, space, idx, ᶠx) =
-    stencil_interior(op, space, idx, ᶠx)
-Base.@propagate_inbounds stencil_interior(::FaceDifferenceF2C, space, idx, ᶠx) =
-    column_value(ᶠx, space, idx + half) - column_value(ᶠx, space, idx - half)
+
+@noconsts operator_broadcasted(_, ::FaceDifferenceF2C, (ᶠx,)) =
+    stencil_broadcasted(difference, stencil_broadcasted(Stencil{-half, half}(), ᶠx))
+
+# The difference of the two values around a point. On a boundary face, both are the value of
+# the boundary cell (constant extrapolation), so it is zero.
+@inline difference(x) = x[half] - x[-half]
 
 """
     CenterDifferenceC2F()
 
 Finite-difference operator returning, at each interior face, the difference
 `ᶜx[f + 1/2] - ᶜx[f - 1/2]` of the scalar or `SVector`-valued center `Fields.Field` `ᶜx`
-across the face (`0` on boundary faces), without metric factors. It reads `ᶜx` once per
-level in fused `DataLayouts.foreach_column` kernels.
-
-For a scalar field, the result equals the covariant component of [`GradientC2F`](@ref)
-with zero `SetGradient` boundary conditions, which is not defined for `SVector`-valued
-fields.
+across the face (`0` on boundary faces), without metric factors. For a scalar field, it is
+the covariant component of [`GradientC2F`](@ref) with zero `SetGradient` conditions.
 """
 struct CenterDifferenceC2F <: FiniteDifferenceOperator end
 
 return_space(::CenterDifferenceC2F, ᶜx) = c2f_space(ᶜx)
-return_eltype(::CenterDifferenceC2F, ᶜx) = eltype(ᶜx)
-stencil_interior_width(::CenterDifferenceC2F, ᶜx) = ((-half, half),)
-reads_without_branching(::CenterDifferenceC2F) = true
-Base.@propagate_inbounds @noconsts stencil_value(op::CenterDifferenceC2F, space, idx, ᶜx) =
-    stencil_interior(op, space, idx, ᶜx)
-Base.@propagate_inbounds function stencil_interior(::CenterDifferenceC2F, space, idx, ᶜx)
-    is_boundary =
-        (idx == left_face_boundary_idx(space)) | (idx == right_face_boundary_idx(space))
-    c_lo = left_center_boundary_idx(space)
-    c_hi = right_center_boundary_idx(space)
-    x_lo = column_value(ᶜx, space, clamp(idx - half, c_lo, c_hi))
-    x_hi = column_value(ᶜx, space, clamp(idx + half, c_lo, c_hi))
-    return ifelse(is_boundary, zero(x_lo), x_hi - x_lo)
-end
+
+@noconsts operator_broadcasted(_, ::CenterDifferenceC2F, (ᶜx,)) =
+    stencil_broadcasted(
+        difference,
+        stencil_broadcasted(Stencil{-half, half}(Extrapolate()), ᶜx),
+    )
 
 # These recurse per operator, alternating center and face spaces, which limits would widen.
-@drop_recursion_limits column_value, stencil_value, stencil_interior, stencil_left_boundary,
-stencil_right_boundary, stencil_arg, stencil_args, stencil_arg_after, neighbor_arg,
+@drop_recursion_limits column_value, stencil_arg, stencil_args, stencil_arg_after,
 applied_arg, cached_arg, materialize_buffer, register_values, apply_stencil!,
 shared_buffer_bytes

@@ -305,10 +305,12 @@ Base.convert(::Type{X}, itr) where {X <: AutoBroadcaster} =
     nested_convert(X, itr)
 nested_convert(::Type{T}, arg) where {T} = _nested_convert((new(T), arg))
 
-# Turn types into values and zip the arguments to guarantee recursive inlining
+# Turn types into values and zip the arguments to guarantee recursive inlining. Iterators with
+# other keys are passed to Base's convert, which throws a MethodError for them.
 _nested_convert((x, y)) =
     x isa AutoBroadcaster ? AutoBroadcaster(_nested_convert((unwrap(x), y))) :
-    is_auto_broadcastable(x) ?
+    is_auto_broadcastable(x) && unwrap(y) isa DefaultBroadcastable &&
+    keys(x) === keys(unwrap(y)) ?
     unrolled_map(_nested_convert, unrolled_map(tuple, x, unwrap(y))) :
     convert(typeof(x), unwrap(y))
 

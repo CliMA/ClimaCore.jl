@@ -39,6 +39,15 @@ to `ThisKernel`. If a smaller scope is required, the array must be wrapped in a
 """
 abstract type DataScope end
 
+"""
+    disables_licm(scope)
+
+Whether slice loops over a `DataScope` run without loop-invariant code motion (see
+`@disable_licm`), as GPU loops do: addresses hoisted out of them would stay live through
+the whole kernel, raising its register pressure.
+"""
+disables_licm(::DataScope) = false
+
 DataScope(::A) where {A <: AbstractArray} = DataScope(A)
 DataScope(::Type{<:Array}) = ThisThreadPool()
 DataScope(::Type{<:StaticArrays.StaticArray}) = ThisThread()

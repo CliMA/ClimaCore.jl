@@ -79,11 +79,11 @@ Base.Broadcast.combine_styles(arg1::MaybeLazyField, arg2, arg3, args...) =
 @inline shared_space(bc::LazyField) =
     !isnothing(bc.axes) ? bc.axes : shared_space(bc.args)
 @inline shared_space(args::Union{Tuple, NamedTuple}) =
-    unrolled_reduce(args; init = nothing) do space, arg
-        !isnothing(shared_space(arg)) &&
-        (isnothing(space) || Spaces.maybe_issubspace(space, shared_space(arg))) ?
-        shared_space(arg) : space
-    end
+    unrolled_reduce(larger_space, args; init = nothing)
+@inline larger_space(space, arg) =
+    !isnothing(shared_space(arg)) &&
+    (isnothing(space) || Spaces.maybe_issubspace(space, shared_space(arg))) ?
+    shared_space(arg) : space
 
 # Like shared_space of a LazyField, but ignoring center/face staggering: every space is
 # compared with the staggering of the first staggered one (e.g., the arguments of operators).
@@ -130,7 +130,7 @@ end
     !isnothing(space) && Spaces.issubspace(subspace, space) ? nothing :
     throw(DimensionMismatch("Fields could not be broadcast to a shared space"))
 
-@drop_recursion_limits shared_space, check_broadcast_space
+@drop_recursion_limits shared_space, larger_space, check_broadcast_space
 
 # Modify axes and check_broadcast_axes to support AbstractSpaces, and make
 # instantiate call axes instead of Base's combine_axes.

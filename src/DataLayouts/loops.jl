@@ -1,7 +1,3 @@
-macro simd_if(condition_expr, loop_expr)
-    esc(:($condition_expr ? $(:(@simd $loop_expr)) : $loop_expr))
-end
-
 # Whether a point loop over these indices should run under @simd. This requires
 # an indexable iterator, and it only helps when LLVM can vectorize across
 # many contiguous points, like in CPU point loops. GPU scopes override this for
@@ -533,6 +529,14 @@ end
     return _foreach_slice(scope, op, f, mask, enumerate, serial, args...)
 end
 
+macro use_simd_or_disable_licm(use_simd_expr, disable_licm_expr, loop_expr)
+    new_loop_expr = quote
+        $use_simd_expr ? @simd($loop_expr) :
+        $disable_licm_expr ? @disable_licm($(copy(loop_expr))) : $loop_expr
+    end
+    return esc(new_loop_expr)
+end
+
 # The loop body lives behind a function barrier so that the subscope is a
 # dispatch argument: a run-time slice size would then split a Union of scopes
 # once instead of forcing correlated unions of all the argument slices at the
@@ -554,7 +558,9 @@ end
 ) where {O, F}
     indices = subscope_slice_indices(subscope, scope, mask, op, args...)
     scoped_args = unrolled_map(@inline(arg -> @inline(reassign(arg, subscope))), args)
-    @simd_if (op == view && simd_over_indices(indices)) for i in index_positions(indices)
+    vectorize = op == view && simd_over_indices(indices)
+    @use_simd_or_disable_licm vectorize disables_licm(scope) for i in
+                                                                 index_positions(indices)
         index = @inbounds slice_index(indices, i)
         slices = @inbounds slice_every_arg(op, index, scoped_args...)
         @inline enumerate isa Val{true} ? f(index, slices...) : f(slices...)

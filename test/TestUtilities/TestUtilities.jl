@@ -252,18 +252,20 @@ function ColumnFaceFiniteDifferenceSpace(
 end
 
 #= (center and face spaces of a single column over `[0, z_max]`, uniform or,
-    with a scale height `h_scale`, exponentially stretched) =#
+    with a scale height `h_scale`, exponentially stretched, and optionally periodic) =#
 function ColumnFiniteDifferenceSpaces(
     ::Type{FT};
     zelem = 20,
     z_max = 2e4,
     h_scale = nothing,
+    periodic = false,
     context = ClimaComms.SingletonCommsContext(),
 ) where {FT}
     domain = Domains.IntervalDomain(
         Geometry.ZPoint{FT}(0),
         Geometry.ZPoint{FT}(z_max);
-        boundary_names = (:bottom, :top),
+        periodic,
+        boundary_names = periodic ? nothing : (:bottom, :top),
     )
     stretching =
         isnothing(h_scale) ? Meshes.Uniform() : Meshes.ExponentialStretching(FT(h_scale))

@@ -14,11 +14,6 @@ CurrentModule = ClimaCore.Operators
 ```@docs
 return_eltype
 return_space
-stencil_interior_width
-stencil_interior
-boundary_width
-stencil_left_boundary
-stencil_right_boundary
 ```
 
 ```@docs
@@ -33,8 +28,6 @@ cached_values
 caches_in_registers
 register_values
 recomputable
-recomputable_node
-recomputable_operator
 allows_branching
 DGConnectivity
 dg_connectivity

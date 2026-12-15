@@ -75,9 +75,8 @@ function return_space end
     apply_operator(op, args...)
 
 Eagerly evaluate the [`SpectralElementOperator`](@ref) `op` over one slab of
-slab `Field`s and/or lazy pointwise broadcasts over slabs, or the
-[`FiniteDifferenceOperator`](@ref) `op` over one column of column `Field`s
-and/or lazy broadcasts over columns.
+slab `Field`s and/or lazy pointwise broadcasts over slabs. Passes over columns
+evaluate the [`FiniteDifferenceOperator`](@ref)s instead (see `apply_stencil!`).
 
 # Buffer reuse invariant
 
@@ -111,7 +110,9 @@ include("dg_fluxes.jl")
 include("completion.jl")
 include("tensordivergence.jl")
 include("laplacians.jl")
+include("band_matrix_row.jl")
 include("finitedifference.jl")
+include("stencil.jl")
 include("fct_operators.jl")
 include("remapping.jl")
 include("integrals.jl")

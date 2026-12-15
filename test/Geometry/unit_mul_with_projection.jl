@@ -16,7 +16,7 @@ nested_type(value1, value2, value3) =
 
 # The product of x and y with y projected for it, as in the rows of band matrix
 # products, using either all of the local geometry or only the metric that the
-# projection reads from it (as in MatrixFields.projected_operand).
+# projection reads from it (as in Operators.projected_operand).
 function mul_with_projection(x, y, lg)
     axes = Geometry._dual_axes_for_projection(typeof(x))
     return x * Geometry.project_for_mul(axes, y, lg)

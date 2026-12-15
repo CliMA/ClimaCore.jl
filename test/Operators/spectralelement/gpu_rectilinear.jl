@@ -281,11 +281,7 @@ end
 
     deep(x) = @. wdiv(grad(wdiv(grad(wdiv(grad(wdiv(grad(wdiv(grad(x)))))))))) # 10
     in_registers(field, N) =
-        Operators.caches_in_registers(
-            CUDA_EXT.ThisSubBlock{N}(),
-            Fields.slab(field, 1),
-            Val(true),
-        )
+        Operators.caches_in_registers(CUDA_EXT.ThisSubBlock{N}(), Fields.slab(field, 1))
     @test in_registers(f, 32) # 25 points per slab
     @test Array(parent(deep(f))) ≈ parent(deep(f_cpu))
     wide_quad = Quadratures.GLL{7}() # 49 points per slab, more than a warp has lanes

@@ -13,6 +13,12 @@ using ClimaCore.Geometry: UVVector
         y = @inferred add_auto_broadcasters(itr) * 1 * itr * 1
         @test x * itr === y
     end
+    NT = @NamedTuple{a::Float64, b::Float64}
+    x = add_auto_broadcasters(((add_auto_broadcasters((a = 1, b = 2)),), (true,)))
+    @test (@inferred convert(Tuple{Tuple{NT}, Tuple{Bool}}, x)) ===
+          (((a = 1.0, b = 2.0),), (true,))
+    @test_throws MethodError convert(NT, add_auto_broadcasters((b = 1, a = 2)))
+    @test_throws MethodError convert(NTuple{3, Float64}, add_auto_broadcasters((1, 2)))
 end
 
 @testset "AutoBroadcasters of AxisTensors" begin

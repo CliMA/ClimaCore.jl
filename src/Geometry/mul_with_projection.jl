@@ -18,17 +18,25 @@ component of `X`, using `lg` (see [`projection_metric`](@ref)). Other values are
     projection_metric(axes, Y, lg)
 
 Return the part of `lg` (a `LocalGeometry` or a `Field` of them) that
-[`project_for_mul`](@ref)`(axes, y, lg)` reads for values `y` of type `Y`: the metric its
-projected tensors need, `nothing` if none, or all of `lg` if they need different ones.
+[`project_for_mul`](@ref)`(axes, y, lg)` reads for values `y` of type `Y` (of every type
+in `Y` if it is a `Union`): the metric its projected tensors need, `nothing` if none, or all
+of `lg` if they need different ones.
 """
 @inline function projection_metric(axes, ::Type{Y}, lg) where {Y}
-    metric = projected_metric(axes, Val(Y), lg)
+    metric = projected_metric(axes, Y, lg)
     return isnothing(metric) ? nothing : something(metric)
 end
 
 # Like projection_metric, but in a Some; metrics are compared by type (unique per lg field).
-@inline projected_metric(::Nothing, _, _) = nothing
-@inline projected_metric(::Components, _, _) = nothing
+@inline projected_metric(axes, ::Type{Y}, lg) where {Y} =
+    Y isa Union ?
+    combine_projected_metrics(
+        projected_metric(axes, Y.a, lg),
+        projected_metric(axes, Y.b, lg),
+        lg,
+    ) : projected_metric(axes, Val(Y), lg)
+@inline projected_metric(::Nothing, ::Val, _) = nothing
+@inline projected_metric(::Components, ::Val, _) = nothing
 @inline projected_metric(axis::Components, ::Val{Y}, lg) where {Y <: AbstractTensor} =
     Some(metric_for_components_type(components_type(axis), Y, lg))
 @inline combine_projected_metrics(metric1, metric2, lg) =
@@ -45,7 +53,7 @@ result is a `Tuple` (or `NamedTuple`) of axes that pairs componentwise with the 
 `nothing` for the components that need no projection.
 
 The result must reduce to a compile-time constant (a type parameter of the projection in
-`MatrixFields.projected_operand`). The recursion stays
+`Operators.projected_operand`). The recursion stays
 foldable because components are traversed as `Val`s of their field types
 (`fieldtype_vals`), which inference specializes unconditionally instead of
 hitting its recursion limiter; new methods for new entry types (see

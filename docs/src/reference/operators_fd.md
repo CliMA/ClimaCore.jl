@@ -97,7 +97,8 @@ on the operator:
 |:------------------------------------------------------------------------------------------------------------------------------ |:----------------------------------------------------------- |
 | `InterpolateC2F`, `GradientC2F`, `DivergenceC2F`, `CurlC2F`                                                                    | that boundary face is `NaN`                                 |
 | `InterpolateF2C`, `GradientF2C`, `DivergenceF2C`, `FaceDifferenceF2C`                                                          | not needed; every center value is well defined              |
-| `CenterDifferenceC2F`, `Upwind3rdOrderFaceIncrementC2F`                                                                        | that boundary face is `0`; they accept no condition         |
+| `CenterDifferenceC2F`                                                                                                          | that boundary face is `0`; it accepts no condition          |
+| `Upwind3rdOrderFaceIncrementC2F`                                                                                               | `Extrapolate(1)` ghost cells; it accepts no condition       |
 | `UpwindBiasedProductC2F`, `Upwind3rdOrderBiasedProductC2F`, `LinVanLeerC2F`, `FCTBorisBook`, `FCTZalesak`, `TVDLimitedFluxC2F` | defaults to `Extrapolate()`, the only condition they accept |
 
 A center-to-face stencil needs a center value on either side of the face and
@@ -131,6 +132,18 @@ column_integral_definite!
 column_integral_indefinite!
 column_reduce!
 column_accumulate!
+```
+
+## Stencils
+
+[`Stencil`](@ref) is the primitive that reads neighbors: its value at each point holds the
+argument's values at a band of offsets (its stencil values), which a pointwise function then
+combines (e.g., `@. f(ᶠstencil(x))` with `ᶠstencil = Stencil{-half, half}()`). A pointwise
+function and the `Stencil`s among its arguments cache the same values in the same pass as an
+operator with the same offsets.
+
+```@docs
+Stencil
 ```
 
 ## Metric-free differences

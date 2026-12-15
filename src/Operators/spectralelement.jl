@@ -314,7 +314,6 @@ end
             arg,
             lg,
         ),
-        Val(true),
         offset,
     )
 @inline covariant_basis_vector(::Val{h}) where {h} =
@@ -326,7 +325,7 @@ end
 # vectors without its component (e.g., the third of a Covariant12Vector), since it
 # is zero everywhere but would be exchanged between threads like any other value.
 @inline @noconsts materialize_levi_civita(dim, arg, lg) =
-    cached_arg(levi_civita(dim, arg, lg), Val(true))
+    cached_arg(levi_civita(dim, arg, lg))
 @inline @noconsts function levi_civita(::Val{h}, arg, lg) where {h}
     (V₁, f₁, n₁, V₂, f₂, n₂) =
         h == 1 ?
@@ -584,8 +583,8 @@ return_eltype(::SplitDivergence, arg1, arg2) = Utilities.return_type(
     # reads_buffer), which replaces each thread's reads of other points with one read.
     arg2′ =
         arg2 isa Field && !has_private_buffers(arg2) ?
-        cached_values(DataLayouts.DataScope(arg2), arg2, Val(true)) :
-        cached_arg(arg2, Val(true))
+        cached_values(DataLayouts.DataScope(arg2), arg2) :
+        cached_arg(arg2)
     dest = register_similar(arg1, return_eltype(op, arg1, arg2))
     matrix = if isempty(dims)
         nothing

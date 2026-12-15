@@ -112,12 +112,12 @@ end
     shuffle_point_value(scope, @inbounds(column[CartesianIndex(v, 1, 1, 1)]), v) :
     Base.@invoke DataLayouts.shared_level_value(scope::Any, column, v)
 
-# Arguments read without branching stay in registers if no thread owns more than one point.
-@inline @noconsts Operators.caches_in_registers(scope::ThisSubBlock, arg, ::Val{true}) =
+# Cached arguments stay in registers if no thread owns more than one point.
+@inline @noconsts Operators.caches_in_registers(scope::ThisSubBlock, arg) =
     shuffles_in_warp(scope) &&
     owns_one_point_each(Fields.field_values(Operators.destination_template(arg)), scope)
-@inline Operators.cached_values(scope::ThisSubBlock, arg, ::Val{true}, offset = Val(0)) =
-    Operators.caches_in_registers(scope, arg, Val(true)) ?
+@inline Operators.cached_values(scope::ThisSubBlock, arg, offset = Val(0)) =
+    Operators.caches_in_registers(scope, arg) ?
     shuffled_field(Operators.register_values(arg, offset)) :
     Operators.materialize_buffer(arg, offset)
 @inline owns_one_point_each(data, ::ThisSubBlock{N}) where {N} =
