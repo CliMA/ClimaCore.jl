@@ -12,6 +12,10 @@ main
   launch.
 - ![][badge-✨feature/enhancement] `InputOutput.write!` and `read_field` take an
   `index` to store fields on one space along a growable dimension.
+- ![][badge-✨feature/enhancement] `InputOutput.write!` of a `Field` or a
+  `FieldVector` takes `create_dataset_kwargs`, passed to HDF5.jl's
+  `create_dataset`. For example, you can pass `(; shuffle = true, deflate = 4)`
+  to compress the field.
 
 v1.2.1
 -------

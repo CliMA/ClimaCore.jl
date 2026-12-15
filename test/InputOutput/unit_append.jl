@@ -353,3 +353,41 @@ end
               parent(field(center, 1))
     end
 end
+
+@testset "Dataset keyword arguments" begin
+    filename = new_filename()
+    center = sphere_space()
+    face = Spaces.face_space(center)
+    vector = Fields.FieldVector(; c = field(center, 1), f = field(face, 2))
+    create_dataset_kwargs = (; shuffle = true, deflate = 4)
+    InputOutput.HDF5Writer(filename, context) do writer
+        InputOutput.write!(writer, field(center, 1), "plain")
+        InputOutput.write!(writer, field(center, 1), "compressed"; create_dataset_kwargs)
+        InputOutput.write!(writer, vector, "vector"; create_dataset_kwargs)
+        for i in 1:2
+            InputOutput.write!(
+                writer,
+                field(center, i),
+                "indexed";
+                index = i,
+                create_dataset_kwargs,
+            )
+        end
+    end
+    InputOutput.HDF5Reader(filename, context) do reader
+        properties(name) =
+            InputOutput.HDF5.get_create_properties(reader.file["fields/$name"])
+        (; Shuffle, Deflate) = InputOutput.HDF5.Filters
+        @test properties("plain").layout == :contiguous
+        for name in ("compressed", "vector/c", "vector/f", "indexed")
+            @test collect(properties(name).filters) == [Shuffle(), Deflate(4)]
+        end
+        @test parent(InputOutput.read_field(reader, "compressed")) ==
+              parent(field(center, 1))
+        @test InputOutput.read_field(reader, "vector") == vector
+        for i in 1:2
+            restart = InputOutput.read_field(reader, "indexed"; index = i)
+            @test parent(restart) == parent(field(center, i))
+        end
+    end
+end

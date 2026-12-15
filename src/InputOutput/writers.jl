@@ -637,8 +637,19 @@ end
 
 # write fields
 """
-    write!(writer::HDF5Writer, field::Fields.Field, name::AbstractString; index)
-    write!(writer::HDF5Writer, fieldvector::Fields.FieldVector, name::AbstractString)
+    write!(
+        writer::HDF5Writer,
+        field::Fields.Field,
+        name::AbstractString;
+        index,
+        create_dataset_kwargs,
+    )
+    write!(
+        writer::HDF5Writer,
+        fieldvector::Fields.FieldVector,
+        name::AbstractString;
+        create_dataset_kwargs,
+    )
 
 Write `field` or `fieldvector` to the file of `writer` under `name` and return
 `name`.
@@ -660,14 +671,21 @@ indexed field share one space, element type, and data layout, which writing to a
 stored indexed field (e.g. in a file reopened with `overwrite = false`) checks.
 Read them back with [`read_field`](@ref) and `index`. Only a `Field` can be
 indexed, not a `FieldVector`.
+
+When `write!` creates the datasets of `field` or `fieldvector`, it passes
+`create_dataset_kwargs`, a `NamedTuple` of keyword arguments of HDF5.jl's
+`create_dataset` (e.g. `(; shuffle = true, deflate = 4)`). The chunks, fill
+time, and MPI transfer properties that `write!` sets cannot be changed this way.
 """
 function write!(
     writer::HDF5Writer,
     field::Fields.Field,
     name::AbstractString;
     index::Union{Integer, Nothing} = nothing,
+    create_dataset_kwargs::NamedTuple = (;),
 )
-    isnothing(index) && return write!(writer, field, name, axes(field))
+    isnothing(index) &&
+        return write!(writer, field, name, axes(field); create_dataset_kwargs)
     path = "fields/$name"
     n = nindices(writer, name)
     1 <= index <= n + 1 ||
@@ -682,7 +700,10 @@ function write!(
             path,
             datatype(eltype(array)),
             ((dims..., 1), (dims..., -1));
-            chunk = indexed_chunk(Fields.field_values(field), dims),
+            # first, so that the keywords below take precedence
+            create_dataset_kwargs...,
+            # no chunk holds data of two indices
+            chunk = (field_chunk(Fields.field_values(field), dims)..., 1),
             fill_time = :never,
             transfer...,
         )
@@ -708,27 +729,24 @@ function write!(
 end
 
 """
-    indexed_chunk(values, dims)
+    field_chunk(values, dims)
 
-Return the HDF5 chunk size of an indexed field whose fields have the data layout
-`values` and the size `dims`.
+Return the HDF5 chunk size of a field with the data layout `values` and the size
+`dims`.
 
-The fields are concatenated along the last dimension of the dataset, with the
-field written at `index = i` at position `i`. No chunk holds data of two fields.
-Each field is one chunk, except with a `VIJHWithF` layout, where a field larger
+A field is one chunk, except with a `VIJHWithF` layout, where a field larger
 than 16 MiB is split along its elements into several chunks of about 16 MiB
 each. For example, a 40 MiB field of 100 elements is stored in three chunks of
 up to 34 elements.
 """
-function indexed_chunk(values, dims)
-    values isa DataLayouts.VIJHWithF || return (dims..., 1)
+function field_chunk(values, dims)
+    values isa DataLayouts.VIJHWithF || return dims
     h_dim = parent_h_dim(values)
     field_bytes = sizeof(eltype(parent(values))) * prod(dims)
     # HDF5 limits a chunk to 4 GiB
     nchunks = cld(field_bytes, 16 * 2^20)
     chunk_nelems = cld(dims[h_dim], nchunks)
-    chunk = ntuple(d -> d == h_dim ? chunk_nelems : dims[d], length(dims))
-    return (chunk..., 1)
+    return ntuple(d -> d == h_dim ? chunk_nelems : dims[d], length(dims))
 end
 
 """
@@ -810,33 +828,44 @@ end
         writer::HDF5Writer,
         field::Fields.Field,
         name::AbstractString,
-        space::Spaces.AbstractSpace,
+        space::Spaces.AbstractSpace;
+        create_dataset_kwargs = (;),
     )
 
 Write a `Field` on `space` as the dataset `fields/<name>` and return `name`.
-The grid of `space` is written first with [`write!`](@ref), and its name is
-stored in the `grid` attribute of the dataset, together with the data layout,
-element type, and staggering of the field. With a distributed `writer` context
-on a `Topology2D`, each rank writes its own elements with a collective MPI
-write. A `PointSpace` has no grid to reference, so its local geometry data is
-stored as the dataset `local_geometry_data/<name>` instead.
+
+The dataset is created with `create_dataset_kwargs` and, if they are not empty,
+in chunks. The grid of `space` is written first with [`write!`](@ref), and its
+name is stored in the `grid` attribute of the dataset, together with the data
+layout, element type, and staggering of the field. With a distributed `writer`
+context on a `Topology2D`, each rank writes its own elements with a collective
+MPI write. A `PointSpace` has no grid to reference, so its local geometry data
+is stored as the dataset `local_geometry_data/<name>` instead.
 """
 function write!(
     writer::HDF5Writer,
     field::Fields.Field,
     name::AbstractString,
-    space::Spaces.AbstractSpace,
+    space::Spaces.AbstractSpace;
+    create_dataset_kwargs::NamedTuple = (;),
 )
     path = "fields/$name"
     haskey(writer.file, path) && error("$path is already in $(writer.file.filename)")
     attributes = field_attributes(field, "Field", write!(writer, space))
     dims, localidx, transfer = dataset_access(writer, field)
     array = parent(field)
+    # filters such as compression need a chunked dataset
+    chunk =
+        isempty(create_dataset_kwargs) ? (;) :
+        (; chunk = field_chunk(Fields.field_values(field), dims))
     dataset = create_dataset(
         writer.file,
         path,
         datatype(eltype(array)),
         dataspace(dims);
+        # first, so that the keywords below take precedence
+        create_dataset_kwargs...,
+        chunk...,
         transfer...,
     )
     dataset[localidx...] = array
@@ -911,12 +940,13 @@ end
 function write!(
     writer::HDF5Writer,
     fieldvector::Fields.FieldVector,
-    name::AbstractString,
+    name::AbstractString;
+    create_dataset_kwargs::NamedTuple = (;),
 )
     group = create_group(writer.file, "fields/$name")
     write_attribute(group, "type", "FieldVector")
     for (key, component) in pairs(Fields.field_vector_values(fieldvector))
-        write!(writer, component, "$name/$key")
+        write!(writer, component, "$name/$key"; create_dataset_kwargs)
     end
     return name
 end
