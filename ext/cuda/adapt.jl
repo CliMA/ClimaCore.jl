@@ -48,6 +48,16 @@ Adapt.adapt_structure(
     Adapt.adapt(to, grid.mask),
 )
 
+Adapt.adapt_structure(to::CUDA.KernelAdaptor, mask::DataLayouts.IJHMask) =
+    DataLayouts.IJHMask(
+        Adapt.adapt(to, mask.is_active),
+        Adapt.adapt(to, mask.N),
+        Adapt.adapt(to, mask.i_map),
+        Adapt.adapt(to, mask.j_map),
+        Adapt.adapt(to, mask.h_map),
+        nothing,
+    )
+
 Adapt.adapt_structure(to::CUDA.KernelAdaptor, space::Spaces.PointSpace) =
     Spaces.PointSpace(
         ClimaCore.DeviceSideContext(),

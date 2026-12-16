@@ -4,6 +4,9 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] The index maps of an `IJHMask` now have one
+  entry per active column. `DataLayouts.num_active_columns` gives their length.
+  The host reads this count without a device read.
 - ![][badge-🚀performance] Before a GPU slice loop is launched, the host only
   infers the slices of its function when `DataLayouts.required_shared_memory` or
   `DataLayouts.slice_parameter` of that function can be something other than
