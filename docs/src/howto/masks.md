@@ -110,7 +110,8 @@ The mask types live in `DataLayouts`, because the kernels there consume them.
 holds the Boolean field `is_active`, the number of active columns, and index
 maps from a linear active-column index to the `(i, j, h)` location of each
 active column; `Spaces.set_mask!` fills them. On a GPU, the maps let the
-kernels launch one thread per active column instead of one per column, so no
-threads are spent on masked-out points. The order in which active columns
-appear in the maps does not affect results; its effect on GPU performance has
-not been measured.
+kernels launch one thread per active column, not one per column. No threads are
+spent on masked-out points. The mask also keeps the number of active columns on
+the host, which sizes each launch (`DataLayouts.num_active_columns`). The order
+in which active columns appear in the maps does not affect results; its effect
+on GPU performance has not been measured.
