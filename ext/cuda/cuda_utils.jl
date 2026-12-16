@@ -208,13 +208,17 @@ function uncached_launch_configuration(
     user_constraints_ignorable &=
         granularity == attrs.threads_per_warp && max_units * unit >= max_threads_per_block
 
-    # Iterating from small to large block sizes, prefer configurations with more
-    # total threads; on ties, prefer larger blocks (fewer blocks means less
-    # block-scheduling latency), but never accept a new configuration with fewer
-    # blocks unless it still has at least one block per multiprocessor. This
-    # spreads small workloads across as many multiprocessors as possible, while
-    # also confining large workloads to as few blocks as possible.
+    # A non-strict launch can often give every item its own thread within max_waves
+    # waves. Its block size is then chosen by these rules, in order:
+    #  1. The fewest waves. A partly filled last wave takes as long as a full one.
+    #     Threads beyond the last item return at once, so they cost little.
+    #  2. The most threads.
+    #  3. The largest block, since fewer blocks mean less block-scheduling latency.
+    # Strict launches, and launches that need more than max_waves waves, use only the
+    # second and third rules. A block size is never chosen if it would reduce the
+    # number of blocks below the number of multiprocessors.
     (best_threads_per_block, best_num_blocks, best_limit) = (0, 0, :user)
+    best_num_rounds = typemax(Int)
     for num_units in 1:max_units
         threads_per_block = min(num_units * unit, max_threads_per_block)
         total_shmem_per_block = shmem_per_block + dynamic_shmem(threads_per_block)
@@ -229,10 +233,21 @@ function uncached_launch_configuration(
                 (num_blocks, limit) = (user_max_blocks, :user)
             end
         end
-        if threads_per_block * num_blocks >= best_threads_per_block * best_num_blocks &&
-           (num_blocks >= attrs.sm_count || num_blocks >= best_num_blocks)
-            (best_threads_per_block, best_num_blocks, best_limit) =
-                (threads_per_block, num_blocks, limit)
+        num_rounds = cld(num_blocks, max(max_blocks_per_wave, 1))
+        more_threads =
+            threads_per_block * num_blocks >= best_threads_per_block * best_num_blocks
+        spreads = num_blocks >= attrs.sm_count || num_blocks >= best_num_blocks
+        accept = if !strict && limit == :user && best_limit == :user
+            spreads && (
+                num_rounds < best_num_rounds ||
+                (num_rounds == best_num_rounds && more_threads)
+            )
+        else
+            more_threads && spreads
+        end
+        if accept
+            (best_threads_per_block, best_num_blocks, best_limit, best_num_rounds) =
+                (threads_per_block, num_blocks, limit, num_rounds)
         end
     end
 
@@ -350,6 +365,18 @@ whole multiples of it are considered. This defaults to the warp size, which is
 the smallest unit a block can usefully be made of; a loop that hands each slice
 to a sub-block needs the coarser unit of one sub-block (see
 the whole subscopes invariant in `DataLayouts.subscope_indices`).
+
+A non-strict launch can often give every item its own thread within `max_waves`
+waves. Its block size is then chosen by these rules, in order:
+
+ 1. The fewest waves. A partly filled last wave takes as long as a full one.
+    Threads beyond the last item return at once, so they cost little.
+ 2. The most threads.
+ 3. The largest block, since fewer blocks mean less block-scheduling latency.
+
+Strict launches, and launches that need more than `max_waves` waves, use only the
+second and third rules. A block size is never chosen if it would reduce the number
+of blocks below the number of multiprocessors.
 
 A kernel that uses dynamic shared memory is given it as a [`DynamicShmem`](@ref) `shmem`,
 which every block size considered has to accommodate along with the kernel's static
