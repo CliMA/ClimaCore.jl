@@ -287,8 +287,8 @@ end
     end
 end
 
-# The host counts the active columns of a mask from the length of its maps. The maps must
-# follow every change of the mask, including one that activates more columns.
+# The host counts the slices of a masked loop from the mask's count of active columns. The
+# count must follow every change of the mask, including one that activates more columns.
 @testset "active columns of a mask" begin
     device = ClimaComms.device()
     Nv = 3
@@ -307,6 +307,10 @@ end
         n = count(is_active)
         @test DataLayouts.num_active_columns(mask) == n
         @test Array(mask.N) == [n]
+        @test DataLayouts.num_maskable_slices(mask, DataLayouts.column, data) == n
+        @test DataLayouts.num_maskable_slices(mask, view, data) == Nv * n
+        @test DataLayouts.num_maskable_slices(DataLayouts.NoMask(), view, data) ==
+              Nv * num_columns
 
         fill!(parent(data), 0)
         DataLayouts.foreach_column(column -> fill!(column, 1), data; mask)

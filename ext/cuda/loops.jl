@@ -39,7 +39,9 @@ function max_kernel_parameter_bytes()
 end
 
 # Only run a fused foreach_slice kernel when every slice has an inferrable size.
-# Also, avoid launching fused loops on MPI ranks that do not own any elements.
+# Also, avoid launching fused loops without slices to run. This happens on MPI ranks that
+# own no elements, or under masks without active columns. A masked loop is launched only
+# for the slices that its mask leaves active.
 @inline @noconsts DataLayouts._foreach_slice(
     scope::ThisHost{L, R, W},
     op::O,
@@ -51,7 +53,7 @@ end
 ) where {L, R, W, O, F} =
     if !unrolled_all(Base.Fix1(has_inferred_slice_size, op), args)
         DataLayouts.unfused_slice_loop(scope, op, f, args...; mask, enumerate)
-    elseif !isempty(DataLayouts.each_slice_index(op, DataLayouts.first_indexable(args)))
+    elseif !iszero(DataLayouts.num_maskable_slices(mask, op, args...))
         check_device_assumptions()
         # partition(::ThisKernel) descends directly to sub-blocks, so
         # slice_subscope never returns ThisBlock itself.
@@ -59,8 +61,7 @@ end
             serial isa Val{true} ? DataLayouts.ThisThread() :
             DataLayouts.slice_subscope(ThisKernel(), op, args...)
         subscope = slice_subscope_at_level(kernel_subscope, Val(L), op, f, args...)
-        max_slices =
-            length(DataLayouts.each_slice_index(op, DataLayouts.first_indexable(args)))
+        max_slices = DataLayouts.num_maskable_slices(mask, op, args...)
         check_index_count(max_slices)
         compact_args = Grids.toggle_compact_args(args...)
         parameter = slices_value(DataLayouts.slice_parameter, subscope, op, f, args...)
@@ -189,9 +190,9 @@ end
 
 # The slices of a masked loop with one thread per slice are dealt out to the warps of a
 # kernel's blocks in turn, each warp taking consecutive slices, so that its active slices
-# (which its launch does not count) run on every multiprocessor, instead of on those of its
-# first blocks. The threads of a kernel whose blocks are not whole warps (which a slice loop
-# never launches) take slices in the order of their ranks.
+# run on every multiprocessor, instead of on those of its first blocks. The threads of a
+# kernel whose blocks are not whole warps (which a slice loop never launches) take slices
+# in the order of their ranks.
 @inline function DataLayouts.subscope_slice_indices(
     ::DataLayouts.ThisThread,
     ::ThisKernel,
