@@ -27,16 +27,29 @@ active; modify `is_active` and call [`set_mask_maps!`](@ref) to change the mask.
   - `i_map`: An array that holds the `i`-index of each active column.
   - `j_map`: An array that holds the `j`-index of each active column.
   - `h_map`: An array that holds the `h`-index of each active column.
+  - `host_N`: A `Ref` on the host that also holds the number of active columns (see
+    [`num_active_columns`](@ref)). It is `nothing` in CUDA kernels.
 """
-struct IJHMask{D, A} <: DataMask
+struct IJHMask{D, A, R} <: DataMask
     is_active::D
     N::A
     i_map::A
     j_map::A
     h_map::A
+    host_N::R
 end
 
-Adapt.@adapt_structure IJHMask
+function Adapt.adapt_structure(to, mask::IJHMask)
+    N = Adapt.adapt(to, mask.N)
+    return IJHMask(
+        Adapt.adapt(to, mask.is_active),
+        N,
+        Adapt.adapt(to, mask.i_map),
+        Adapt.adapt(to, mask.j_map),
+        Adapt.adapt(to, mask.h_map),
+        N === mask.N ? mask.host_N : Ref(mask.host_N[]),
+    )
+end
 
 """
     is_active(mask::IJHMask)
@@ -51,7 +64,7 @@ function IJHMask(data::VIJHWithF)
     is_active = map(Returns(true), level(data, 1))
     N = similar(parent(data), Int, 1)
     i_map = similar(parent(data), Int, length(is_active))
-    mask = IJHMask(is_active, N, i_map, similar(i_map), similar(i_map))
+    mask = IJHMask(is_active, N, i_map, similar(i_map), similar(i_map), Ref(0))
     set_mask_maps!(mask)
     return mask
 end
@@ -59,7 +72,7 @@ end
 """
     set_mask_maps!(mask)
 
-Update `mask.N`, `mask.i_map`, `mask.j_map`, and `mask.h_map` in an
+Update `mask.N`, `mask.host_N`, `mask.i_map`, `mask.j_map`, and `mask.h_map` in an
 [`IJHMask`](@ref) based on the values in `mask.is_active`, and return `mask`. This
 allocates memory when using GPUs, so it should only be called infrequently.
 """
@@ -78,6 +91,7 @@ function set_mask_maps!(mask::IJHMask)
         n += 1
     end
     fill!(mask.N, n - 1)
+    mask.host_N[] = n - 1
     if !using_arrays
         copyto!(mask.i_map, i_map)
         copyto!(mask.j_map, j_map)
@@ -85,6 +99,14 @@ function set_mask_maps!(mask::IJHMask)
     end
     return mask
 end
+
+"""
+    num_active_columns(mask::IJHMask)
+
+The number of columns that an [`IJHMask`](@ref) marks as active. The mask keeps it on
+the host, so reading it does not read the device.
+"""
+num_active_columns(mask::IJHMask) = mask.host_N[]
 
 """
     should_compute(mask, index)
