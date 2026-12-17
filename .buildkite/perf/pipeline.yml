@@ -14,7 +14,7 @@ env:
   CONFIG_PATH: "$COUPLER_PATH/config/nightly_configs"
   BENCHMARK_CONFIG_PATH: "$COUPLER_PATH/config/benchmark_configs"
   LAND_PATH: ".buildkite/perf/ClimaLand.jl"
-  LAND_COMMIT: "b5ca0b330739484b903f05303d22d5afb3b929bd"
+  LAND_COMMIT: "7fb7b066e9a6cbefb4205246c63b60bfaf70dc20"
 
 timeout_in_minutes: 840
 
