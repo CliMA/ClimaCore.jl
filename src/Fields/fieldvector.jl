@@ -110,8 +110,14 @@ backing_array(x::Field) = parent(x)
 
 
 Base.propertynames(fv::FieldVector) = propertynames(field_vector_values(fv))
-@inline function Base.getproperty(fv::FieldVector, name::Symbol)
-    unwrap(getfield(field_vector_values(fv), name))
+# On Julia 1.13.3, the second method can make the GC segfault; see
+# https://github.com/JuliaLang/julia/pull/60924
+@static if VERSION == v"1.13.3"
+    @inline Base.getproperty(fv::FieldVector, name::Symbol) =
+        getfield(unrolled_map(unwrap, field_vector_values(fv)), name)
+else
+    @inline Base.getproperty(fv::FieldVector, name::Symbol) =
+        unwrap(getfield(field_vector_values(fv), name))
 end
 
 @inline function Base.setproperty!(fv::FieldVector, name::Symbol, value)

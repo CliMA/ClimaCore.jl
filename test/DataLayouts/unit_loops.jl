@@ -287,6 +287,38 @@ end
     end
 end
 
+# The host counts the slices of a masked loop from the mask's count of active columns. The
+# count must follow every change of the mask, including one that activates more columns.
+@testset "active columns of a mask" begin
+    device = ClimaComms.device()
+    Nv = 3
+    data = test_data(device, Float64, 1, Nv)
+    mask = DataLayouts.IJHMask(data)
+    is_active = Array(parent(DataLayouts.is_active(mask)))
+    num_columns = length(is_active)
+    @test DataLayouts.num_active_columns(mask) == num_columns
+    cpu_mask = ClimaCore.to_cpu(mask)
+    for active in (isodd, Returns(false), Returns(true), isone)
+        is_active .= active.(reshape(1:num_columns, size(is_active)))
+        copyto!(parent(DataLayouts.is_active(mask)), is_active)
+        DataLayouts.set_mask_maps!(mask)
+        @test DataLayouts.num_active_columns(cpu_mask) ==
+              count(parent(DataLayouts.is_active(cpu_mask)))
+        n = count(is_active)
+        @test DataLayouts.num_active_columns(mask) == n
+        @test Array(mask.N) == [n]
+        @test DataLayouts.num_maskable_slices(mask, DataLayouts.column, data) == n
+        @test DataLayouts.num_maskable_slices(mask, view, data) == Nv * n
+        @test DataLayouts.num_maskable_slices(DataLayouts.NoMask(), view, data) ==
+              Nv * num_columns
+
+        fill!(parent(data), 0)
+        DataLayouts.foreach_column(column -> fill!(column, 1), data; mask)
+        DataLayouts.foreach_point(point -> (point[] += 1), data; mask)
+        @test Array(parent(data)) == 2 .* repeat(is_active, Nv)
+    end
+end
+
 parent_broadcasted(data::DataLayouts.DataLayout) = parent(data)
 parent_broadcasted(bc::DataLayouts.LazyDataLayout) =
     Base.broadcasted(bc.f, map(parent_broadcasted, bc.args)...)

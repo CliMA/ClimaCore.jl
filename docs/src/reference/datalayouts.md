@@ -82,6 +82,7 @@ DataLayouts.NoMask
 DataLayouts.IJHMask
 DataLayouts.is_active
 DataLayouts.set_mask_maps!
+DataLayouts.num_active_columns
 DataLayouts.should_compute
 ```
 

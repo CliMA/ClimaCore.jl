@@ -182,3 +182,48 @@ end
         @test Array(parent(uₕ)) == parent(cpu_uₕ)
     end
 end
+
+# At every wave cap, a masked loop is launched for the slices that its mask leaves active.
+# They are the work count of its launch configuration. A mask without active columns
+# launches nothing.
+@testset "launches of masked loops" begin
+    CUDA_EXT = Base.get_extension(ClimaCore, :ClimaCoreCUDAExt)
+    device = ClimaComms.device()
+    FT = Float64
+    (Nv, Nij, Nh) = (4, 4, 50)
+    data = VIJFH{FT, Nv, Nij, Nij, nothing}(ClimaComms.array_type(device){FT}, Nh)
+    mask = DataLayouts.IJHMask(data)
+    is_active = Array(parent(DataLayouts.is_active(mask)))
+    is_active[:, :, :, :, 1:2:Nh] .= false
+    copyto!(parent(DataLayouts.is_active(mask)), is_active)
+    DataLayouts.set_mask_maps!(mask)
+    n = count(is_active)
+    point_loop!(maxwaves) =
+        DataLayouts.foreach_point(point -> (point[] += 1), data; mask, maxwaves)
+    column_loop!(maxwaves) = DataLayouts.foreach_column(
+        column -> fill!(column, 1),
+        data;
+        mask,
+        serial = Val(true),
+        maxwaves,
+    )
+    for (loop!, num_slices) in ((column_loop!, n), (point_loop!, Nv * n)), waves in (1, 16)
+        empty!(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE)
+        kernel = only(TU.recorded_kernels(() -> loop!(Val(waves))))
+        key = only(
+            filter(
+                key -> key[1] == kernel.fun.handle,
+                keys(CUDA_EXT.LAUNCH_CONFIGURATION_CACHE),
+            ),
+        )
+        @test key[3] == waves
+        @test key[6] == num_slices
+    end
+    @test Array(parent(data))[:, :, :, :, 2:2:Nh] == fill(3, Nv, Nij, Nij, 1, Nh ÷ 2)
+
+    fill!(parent(DataLayouts.is_active(mask)), false)
+    DataLayouts.set_mask_maps!(mask)
+    @test DataLayouts.num_active_columns(mask) == 0
+    @test isempty(TU.recorded_kernels(() -> point_loop!(Val(:auto))))
+    @test isempty(TU.recorded_kernels(() -> column_loop!(Val(:auto))))
+end

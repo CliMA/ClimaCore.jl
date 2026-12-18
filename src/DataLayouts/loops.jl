@@ -51,6 +51,14 @@ end
 @inline each_maskable_slice_index(mask::IJHMask, ::typeof(view), args...) =
     ActivePointIndices{nlevels(first_indexable(args))}(mask)
 
+# The length of each_maskable_slice_index, computed on the host without a device read.
+@inline num_maskable_slices(_, op::O, args...) where {O} =
+    length(each_slice_index(op, first_indexable(args)))
+@inline num_maskable_slices(mask::IJHMask, ::typeof(column), args...) =
+    num_active_columns(mask)
+@inline num_maskable_slices(mask::IJHMask, ::typeof(view), args...) =
+    nlevels(first_indexable(args)) * num_active_columns(mask)
+
 # Every valid mask and slice operator combination has indexable slice indices:
 # NoMask uses the full index ranges, and IJHMask (which only supports column
 # and view slices) uses compacted active indices, so no combination requires
@@ -365,7 +373,8 @@ capped kernels for these GPUs, so their results vary between runs.
 On GPUs, `maxwaves` caps the number of waves of blocks in the kernel launch of a loop. One
 wave fills every multiprocessor at the occupancy of the kernel. If fewer waves give every
 slice its own sub-block, the launch uses only those. Otherwise, the threads of each block
-loop over several slices. This keyword is experimental, and may change in future:
+loop over several slices. A masked loop counts only the slices that its mask leaves active.
+This keyword is experimental, and may change in future:
 
   - `Val(:auto)` (the default): 16 waves, unless the `CLIMA_CUDA_MAX_WAVES` environment
     variable sets another number.

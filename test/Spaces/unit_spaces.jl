@@ -58,11 +58,13 @@ on_gpu = ClimaComms.device() isa ClimaComms.CUDADevice
     mask = Spaces.get_mask(hspace)
     @test mask isa DataLayouts.IJHMask
     @test all(x -> x == true, parent(mask.is_active)) # test that default is true
+    @test DataLayouts.num_active_columns(mask) == 4
     Spaces.set_mask!(hspace) do coords
         coords.x > 0.5
     end
     @test count(parent(mask.is_active)) == 2
     @test length(parent(mask.is_active)) == 4
+    @test DataLayouts.num_active_columns(mask) == 2
 
     f = Fields.Field(FT, hspace)
     fill!(parent(f), 0)
@@ -99,12 +101,14 @@ on_gpu = ClimaComms.device() isa ClimaComms.CUDADevice
     is_active = similar(mask.is_active)
     parent(is_active) .= parent(hᶠcoords.lat) .> 0.5
     Spaces.set_mask!(ᶜspace, is_active)
+    @test DataLayouts.num_active_columns(mask) == count(parent(is_active))
 
     Spaces.set_mask!(ᶜspace) do coords
         coords.lat > 0.5
     end
     @test count(parent(mask.is_active)) == 4640
     @test length(parent(mask.is_active)) == 9600
+    @test DataLayouts.num_active_columns(mask) == 4640
     ᶜf = zeros(ᶜspace)
     fill!(ᶜf, 1)
     @test count(x -> x == 1, parent(ᶜf)) == 4640 * Spaces.nlevels(axes(ᶜf))
