@@ -113,6 +113,7 @@ Adapt.adapt_structure(to, kernel::SliceLoopKernel) = slice_loop_kernel(
     Adapt.adapt(to, kernel.mask),
     Adapt.adapt(to, kernel.enumerate),
 )
+default_kernel_name(::SliceLoopKernel{S, O, F}) where {S, O, F} = sanitized_name(F)
 
 # Whether the kernel of a slice loop at a level of shared memory compiles, by the types of
 # the kernel (which names its subscope; see SliceLoopKernel) and of its arguments (see
