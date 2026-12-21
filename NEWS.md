@@ -17,6 +17,10 @@ main
   as long as a full one. This applies only when every item of a non-strict GPU
   launch can have its own thread within the wave cap. Only grid and block sizes
   change.
+- ![][badge-🚀performance] The CUDA extension compiles less host code for each
+  slice loop it launches. The kernel of a slice loop is a callable struct with
+  its own Adapt rule, and the warning for a loop moved to the next shared memory
+  level is compiled once.
 - ![][badge-🚀performance] Before a GPU slice loop is launched, the host only
   infers the slices of its function when `DataLayouts.required_shared_memory` or
   `DataLayouts.slice_parameter` of that function can be something other than
