@@ -3,8 +3,13 @@ import ClimaCore.Fields
 import ClimaCore.DataLayouts
 import ClimaCore.Utilities
 
+# Creating a context here would task-switch inside the generator of shmem_level_bytes.
+attributes_device() =
+    any(CUDA.isactive ∘ CUDA.CuPrimaryContext, CUDA.devices()) ? CUDA.device() :
+    CUDA.CuDevice(0)  # what CUDA.device() picks without a context
+
 function uncached_device_attributes()
-    device = CUDA.device()
+    device = attributes_device()
     @noconsts get_attr(code) = Int(CUDA.attribute(device, code))
     sm_version = (
         get_attr(CUDA.DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR),

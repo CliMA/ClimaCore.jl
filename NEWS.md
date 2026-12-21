@@ -4,6 +4,10 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🚀performance] The CUDA extension reads the device attributes
+  without creating a CUDA context. When a process compiled its first GPU
+  slice loop before any CUDA context existed, the slice loops could launch
+  with extra host time for the rest of the session.
 - ![][badge-🚀performance] On GPUs, a masked loop is now launched for the
   columns that its `IJHMask` leaves active, not for all columns. This covers
   `DataLayouts.foreach_column`, `foreach_point`, and the `Field` broadcasts,
