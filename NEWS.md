@@ -17,6 +17,15 @@ main
   as long as a full one. This applies only when every item of a non-strict GPU
   launch can have its own thread within the wave cap. Only grid and block sizes
   change.
+- ![][badge-🚀performance] The CUDA extension compiles one launch path for each
+  kernel. Every kernel is compiled with a name: the name from its stack trace
+  when `CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE` is set, as before, and
+  otherwise the name of its function or, for a slice loop, of the loop's body
+  (such as `_apply_operators_`), in place of the mangled signature.
+- ![][badge-🚀performance] The CUDA extension compiles less host code for each
+  slice loop it launches. The kernel of a slice loop is a callable struct with
+  its own Adapt rule, and the warning for a loop moved to the next shared memory
+  level is compiled once.
 - ![][badge-🚀performance] Before a GPU slice loop is launched, the host only
   infers the slices of its function when `DataLayouts.required_shared_memory` or
   `DataLayouts.slice_parameter` of that function can be something other than

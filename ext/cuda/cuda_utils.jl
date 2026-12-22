@@ -441,10 +441,10 @@ since a `Dict` should never be read as it is being rehashed.
 end
 
 const reported_stats = Dict()
-# Cache of kernel names, keyed by the same pair that identifies a kernel
-# specialization: the kernel function's type and the tuple type of its
-# arguments. Concretely typed so that the lookup in `auto_launch!` is
-# inference-friendly (see the comment there).
+# Cache of kernel names from stack traces (see stack_trace_kernel_name), keyed by
+# the same pair that identifies a kernel specialization: the kernel function's
+# type and the tuple type of its arguments. Concretely typed so that the type of
+# a name is inferred in `auto_launch!`.
 const kernel_names = Dict{Tuple{Type, Type}, Union{String, Nothing}}()
 
 # A compile-time constant, not a `Ref`, so that inference folds away the
@@ -586,8 +586,6 @@ end
             return bytes
         end
     end
-    compile_kernel_call(call, ::Nothing, maxregs) =
-        CUDA.kernel_compile(call; always_inline = true, maxregs_kwarg(maxregs)...)
     compile_kernel_call(call, name, maxregs) =
         CUDA.kernel_compile(call; name, always_inline = true, maxregs_kwarg(maxregs)...)
     @noconsts launch_kernel(kernel, call, threads, blocks, shmem) =
@@ -610,8 +608,6 @@ else
             return bytes
         end
     end
-    compile_function_call(f!, tt, ::Nothing, maxregs) =
-        CUDA.cufunction(f!, tt; always_inline = true, maxregs_kwarg(maxregs)...)
     compile_function_call(f!, tt, name, maxregs) =
         CUDA.cufunction(f!, tt; name, always_inline = true, maxregs_kwarg(maxregs)...)
     argument_types(call) = Tuple{map(Core.Typeof, call.args)...}
@@ -623,6 +619,79 @@ else
         convert = Val(false),
     )
 end
+
+# The name of a kernel from the stack trace of its launch, by its key in kernel_names, or
+# nothing if no frame of the stack trace is relevant (see is_relevant_frame). Not inlined,
+# so that it is compiled once for all kernels.
+#
+# The key of a kernel does not change when Revise redefines its function, so a revised
+# kernel keeps the name cached before the edit, including a possibly stale file and line,
+# until `empty!(kernel_names)` or a restart. Only the name is stale: CUDA's compilation
+# cache tracks the world age and recompiles the revised kernel either way.
+@noinline stack_trace_kernel_name(key::Tuple{Type, Type}) =
+    get!(kernel_names, key) do
+        local kernel_name = nothing
+        # Construct the kernel name, ignoring modules we don't care about
+        stack = stacktrace()
+        first_relevant_index = findfirst(is_relevant_frame, stack)
+        if !isnothing(first_relevant_index)
+            frame = stack[first_relevant_index]::Base.StackTraces.StackFrame
+            # A function defined by a macro, such as NVTX.@annotate, reports the
+            # macro's file, and the line of its body is in the macro expansion frames
+            # inlined below it, so the innermost of those names the call site.
+            call_site = frame
+            for index in (first_relevant_index - 1):-1:1
+                inner = stack[index]::Base.StackTraces.StackFrame
+                inner.inlined && inner.func === Symbol("macro expansion") || break
+                call_site = inner
+            end
+            func_name = string(frame.func)
+            if contains(func_name, "#")
+                func_name = split(func_name, "#")[1]
+            end
+            fp_split = splitpath(string(call_site.file))
+            # Trim base directory off of file path to shorten
+            package_index = findfirst(fp_split) do part
+                startswith(part, "Clima")
+            end
+            if isnothing(package_index)
+                package_index = findfirst(p -> p == ".julia", fp_split)
+            end
+            if isnothing(package_index)
+                package_index = findfirst(p -> p == "src", fp_split)
+            end
+            if isnothing(package_index)
+                package_index = 1
+            end
+            fp_string =
+                "_FILE_" * string(joinpath(fp_split[package_index:end]...))
+            line_string = "_L" * string(call_site.line)
+            name_str = string(func_name) * fp_string * line_string
+            kernel_name = replace(name_str, r"[^A-Za-z0-9]" => "_")
+        end
+        @debug "Using kernel name: $kernel_name"
+        kernel_name
+    end
+
+# The name of the kernel of a launch: its name from the stack trace when kernel naming is
+# on (see name_kernels_from_stack_trace), or else its default name, so that every kernel is
+# compiled with a String name. The key's types are known statically, so that reading the
+# Ref adds no runtime dispatch to a launch.
+@inline function launch_kernel_name(f!::F!, args) where {F!}
+    name =
+        name_kernels_from_stack_trace() ?
+        stack_trace_kernel_name((F!, typeof(args))) : nothing
+    return isnothing(name) ? default_kernel_name(f!) : name
+end
+
+# The name of a kernel without a name from its stack trace: the name of its function's
+# type, or of its body's for a slice loop (see SliceLoopKernel).
+default_kernel_name(f!::F!) where {F!} = sanitized_name(F!)
+
+# The name of a type with every character that is not a letter or digit replaced by an
+# underscore, as in names from stack traces. Generated, so that a launch returns a literal.
+@generated sanitized_name(::Type{T}) where {T} =
+    replace(String(nameof(T)), r"[^A-Za-z0-9]" => "_")
 
 """
     auto_launch!(f!, args; [nitems], [config], [threads_s], [blocks_s], [shmem])
@@ -653,71 +722,7 @@ launched, and the bytes it needs are returned instead (see `launch_slice_loop`).
     shmem::DynamicShmem = NO_DYNAMIC_SHMEM,
     maxregs = nothing,
 ) where {F!}
-    # If desired, compute a kernel name from the stack trace and store in
-    # a global Dict, which serves as an in memory cache
-    kernel_name = nothing
-    if name_kernels_from_stack_trace()
-        # Key on the kernel function's type and the tuple type of its
-        # arguments, the pair that identifies a kernel specialization. Both are
-        # statically known here, so building the key introduces no runtime
-        # dispatch. That matters because `name_kernels_from_stack_trace()`
-        # reads a `Ref` and so cannot be const-folded: inference sees this
-        # branch on every launch path, and a dispatch here would show up in
-        # every `@test_opt` over a kernel launch.
-        #
-        # Unlike the method instance it replaces, this key does not change
-        # when Revise redefines the kernel function, so a revised kernel keeps
-        # the name cached before the edit, including a possibly stale file and
-        # line, until `empty!(kernel_names)` or a restart. Only the name is
-        # stale: CUDA's compilation cache tracks the world age and recompiles
-        # the revised kernel either way.
-        key = (F!, typeof(args))
-        # The name is built in a closure that captures nothing from this
-        # function, so that it is compiled once instead of once per kernel.
-        kernel_name = get!(kernel_names, key) do
-            local kernel_name = nothing
-            # Construct the kernel name, ignoring modules we don't care about
-            stack = stacktrace()
-            first_relevant_index = findfirst(is_relevant_frame, stack)
-            if !isnothing(first_relevant_index)
-                frame = stack[first_relevant_index]::Base.StackTraces.StackFrame
-                # A function defined by a macro, such as NVTX.@annotate, reports the
-                # macro's file, and the line of its body is in the macro expansion frames
-                # inlined below it, so the innermost of those names the call site.
-                call_site = frame
-                for index in (first_relevant_index - 1):-1:1
-                    inner = stack[index]::Base.StackTraces.StackFrame
-                    inner.inlined && inner.func === Symbol("macro expansion") || break
-                    call_site = inner
-                end
-                func_name = string(frame.func)
-                if contains(func_name, "#")
-                    func_name = split(func_name, "#")[1]
-                end
-                fp_split = splitpath(string(call_site.file))
-                # Trim base directory off of file path to shorten
-                package_index = findfirst(fp_split) do part
-                    startswith(part, "Clima")
-                end
-                if isnothing(package_index)
-                    package_index = findfirst(p -> p == ".julia", fp_split)
-                end
-                if isnothing(package_index)
-                    package_index = findfirst(p -> p == "src", fp_split)
-                end
-                if isnothing(package_index)
-                    package_index = 1
-                end
-                fp_string =
-                    "_FILE_" * string(joinpath(fp_split[package_index:end]...))
-                line_string = "_L" * string(call_site.line)
-                name_str = string(func_name) * fp_string * line_string
-                kernel_name = replace(name_str, r"[^A-Za-z0-9]" => "_")
-            end
-            @debug "Using kernel name: $kernel_name"
-            kernel_name
-        end
-    end
+    kernel_name = launch_kernel_name(f!, args)
 
     # Alternative to CUDA.@cuda that passes the kernel to launch_configuration.
     call = converted_kernel_call(f!, args)
@@ -758,7 +763,7 @@ launched, and the bytes it needs are returned instead (see `launch_slice_loop`).
             const_bytes = _memory_bytes(memory, :constant)
             s *= "     memory:         $(memory)\n"
             profile_line =
-                "CUDA_PROFILE: kernel=$(something(kernel_name, nameof(F!))) " *
+                "CUDA_PROFILE: kernel=$(kernel_name) " *
                 "registers=$(CUDA.registers(kernel)) " *
                 "local=$(local_bytes) shared=$(shared_bytes) constant=$(const_bytes) " *
                 "maxthreads=$(CUDA.maxthreads(kernel))"

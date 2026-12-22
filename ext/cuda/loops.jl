@@ -79,25 +79,44 @@ end
         )
     end
 
-# The kernel of a slice loop whose slices are assigned to subscope, a closure whose type names
-# the subscope and the body (see launch_slice_loop and SHMEM_LEVEL_CACHE).
-slice_loop_kernel(subscope, op::O, f::F, mask, enumerate) where {O, F} =
-    function (compact_kernel_args...)
-        kernel_args = Grids.toggle_compact_args(compact_kernel_args...)
-        DataLayouts.scoped_slice_loop(
-            subscope,
-            ThisKernel(),
-            op,
-            f,
-            mask,
-            enumerate,
-            kernel_args...,
-        )
-        return nothing
-    end
+# The kernel of a slice loop whose slices are assigned to subscope. Its type names the
+# subscope and the body (see launch_slice_loop and SHMEM_LEVEL_CACHE). It is a struct, not a
+# closure, so that converting it for the GPU only adapts its five fields: Adapt's generic
+# rule for closures rebuilds the closure's type at run time, and that code is compiled for
+# every closure type.
+struct SliceLoopKernel{S, O, F, M, E}
+    subscope::S
+    op::O
+    f::F
+    mask::M
+    enumerate::E
+end
+slice_loop_kernel(subscope::S, op::O, f::F, mask::M, enumerate::E) where {S, O, F, M, E} =
+    SliceLoopKernel{S, O, F, M, E}(subscope, op, f, mask, enumerate)
+function (kernel::SliceLoopKernel)(compact_kernel_args...)
+    kernel_args = Grids.toggle_compact_args(compact_kernel_args...)
+    DataLayouts.scoped_slice_loop(
+        kernel.subscope,
+        ThisKernel(),
+        kernel.op,
+        kernel.f,
+        kernel.mask,
+        kernel.enumerate,
+        kernel_args...,
+    )
+    return nothing
+end
+Adapt.adapt_structure(to, kernel::SliceLoopKernel) = slice_loop_kernel(
+    Adapt.adapt(to, kernel.subscope),
+    Adapt.adapt(to, kernel.op),
+    Adapt.adapt(to, kernel.f),
+    Adapt.adapt(to, kernel.mask),
+    Adapt.adapt(to, kernel.enumerate),
+)
+default_kernel_name(::SliceLoopKernel{S, O, F}) where {S, O, F} = sanitized_name(F)
 
 # Whether the kernel of a slice loop at a level of shared memory compiles, by the types of
-# the kernel (which names its subscope; see slice_loop_kernel) and of its arguments (see
+# the kernel (which names its subscope; see SliceLoopKernel) and of its arguments (see
 # launch_slice_loop, which launches a loop whose kernel does not at the next level): CUDA.jl
 # does not cache a kernel that fails to compile, which would otherwise be compiled again at
 # every launch of the loop.
@@ -135,7 +154,7 @@ function launch_slice_loop(
     isnothing(compiles) &&
         @lock SHMEM_LEVEL_CACHE_LOCK SHMEM_LEVEL_CACHE[key] = isnothing(exceeded)
     isnothing(exceeded) && return nothing
-    warn_shmem_level_exceeded(f, subscope, next, exceeded)
+    warn_shmem_level_exceeded(nameof(F), subscope, next, exceeded)
     return launch_slice_loop(
         next, Val(true), R, op, f, mask, enumerate, compact_args, max_slices, max_waves,
     )
@@ -155,7 +174,7 @@ end
     capped_subscope = DataLayouts.with_register_cap(subscope, R)
     kernel_function = slice_loop_kernel(capped_subscope, op, f, mask, enumerate)
     exceeded = launch_subblock_loop(kernel_function, R, compact_args, max_slices, max_waves)
-    isnothing(exceeded) || throw_shmem_level_exceeded(f, subscope, exceeded)
+    isnothing(exceeded) || throw_shmem_level_exceeded(nameof(F), subscope, exceeded)
     return nothing
 end
 
@@ -267,8 +286,13 @@ default_max_waves(::Val{:auto}) = MAX_WAVES[]
 # memory without its caller choosing so (its known buffers need none, or its slices are
 # narrow sub-blocks whose buffers are not known; see slice_subscope_at_level) that allocates
 # some is a debug message instead.
-function warn_shmem_level_exceeded(f::F, ::ThisSubBlock{N, B}, next, bytes) where {F, N, B}
-    needs = "foreach_slice body $(nameof(F)) needs $bytes bytes of shared memory for slices \
+function warn_shmem_level_exceeded(
+    body::Symbol,
+    ::ThisSubBlock{N, B},
+    next,
+    bytes,
+) where {N, B}
+    needs = "foreach_slice body $body needs $bytes bytes of shared memory for slices \
              of $N threads"
     at_next = "it is launched at the $(shmem_level_name(next)) level instead"
     if iszero(B)
@@ -282,8 +306,12 @@ function warn_shmem_level_exceeded(f::F, ::ThisSubBlock{N, B}, next, bytes) wher
 end
 # A loop whose level was chosen to hold its known buffers (see can_exceed_level) that
 # exceeds it has buffers that DataLayouts.required_shared_memory does not account for.
-@noinline throw_shmem_level_exceeded(f::F, ::ThisSubBlock{N, B}, bytes) where {F, N, B} =
-    error("foreach_slice body $(nameof(F)) needs $bytes bytes of shared memory for slices \
+@noinline throw_shmem_level_exceeded(
+    body::Symbol,
+    ::ThisSubBlock{N, B},
+    bytes,
+) where {N, B} =
+    error("foreach_slice body $body needs $bytes bytes of shared memory for slices \
            of $N threads, more than the $(region_bytes(N, B)) bytes of the level chosen \
            for the buffers that DataLayouts.required_shared_memory reports")
 shmem_level_name(::ThisSubBlock{N, B}) where {N, B} =
