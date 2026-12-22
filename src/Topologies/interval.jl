@@ -38,7 +38,8 @@ ClimaComms.device(topology::DeviceIntervalTopology) = DeviceSideDevice()
     context::ClimaComms.AbstractCommsContext,
     mesh::Meshes.IntervalMesh,
 )
-    get!(Cache.OBJECT_CACHE, Cache.ObjectKey(:IntervalTopology, (context, mesh))) do
+    key = Cache.ObjectKey(:IntervalTopology, (context, Meshes.cache_key(mesh)))
+    get!(Cache.OBJECT_CACHE, key) do
         _IntervalTopology(context, mesh)
     end
 end

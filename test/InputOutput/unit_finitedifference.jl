@@ -80,5 +80,10 @@ end
     InputOutput.HDF5Reader(filename, comms_ctx) do reader
         restart_f = InputOutput.read_field(reader, "f") # read field from hdf5 file
         @test axes(restart_f).grid.topology.mesh.faces == vmesh.faces
+        # The mesh is rebuilt with its original type, so the read field shares
+        # the original space and can be combined with `f`.
+        @test typeof(axes(restart_f).grid.topology.mesh) == typeof(vmesh)
+        @test axes(restart_f) === axes(f)
+        @test restart_f .+ f isa Fields.Field
     end
 end

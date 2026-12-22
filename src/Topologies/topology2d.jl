@@ -252,7 +252,10 @@ function Topology2D(
 )
     get!(
         Cache.OBJECT_CACHE,
-        Cache.ObjectKey(:Topology2D, (context, mesh, elemorder, elempid, orderindex)),
+        Cache.ObjectKey(
+            :Topology2D,
+            (context, Meshes.cache_key(mesh), elemorder, elempid, orderindex),
+        ),
     ) do
         _Topology2D(context, mesh, elemorder, elempid, orderindex)
     end

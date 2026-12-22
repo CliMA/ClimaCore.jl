@@ -133,6 +133,20 @@ domain coordinates.
 """
 function element_horizontal_length_scale end
 
+"""
+    Meshes.cache_key(mesh::AbstractMesh)
+
+Return the value that caches of objects built from `mesh` (such as topologies)
+are keyed on. Two meshes get the same cached object only if their keys are
+`isequal`.
+
+The default is `mesh` itself. Meshes whose `==` ignores fields that the cached
+object keeps (as `IntervalMesh` ignores its stretching rule and the array type
+of its faces) add those fields, so that a cache never returns an object built
+from a different mesh than the one requested.
+"""
+cache_key(mesh::AbstractMesh) = mesh
+
 include("common.jl")
 include("interval.jl")
 include("rectangle.jl")
