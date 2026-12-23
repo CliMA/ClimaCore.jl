@@ -1,6 +1,8 @@
 #=
 Runs the filtered `unit_tests` from `runtests.jl` on a pool of worker
 processes with ParallelTestRunner.jl. Enabled by `TEST_PARALLEL=true`.
+`MatrixFields/gpu_matrix_field_broadcasting_parallel.jl` also uses it, through
+`run_parallel_testsuite`.
 
 Each test file runs in a fresh module on a worker, as `prevent_leaky_tests`
 does in the serial harness. Workers are started with the parent's julia flags
@@ -51,7 +53,20 @@ function run_parallel_tests(unit_tests; fail_fast::Bool)
     )
     length(testsuite) == length(unit_tests) ||
         error("Test names must be unique to run tests in parallel.")
+    run_parallel_testsuite(testsuite; fail_fast)
+end
 
+"""
+    run_parallel_testsuite(testsuite; fail_fast, history_key)
+
+Runs `testsuite` (test name => code to evaluate) on the worker pool described
+above. `history_key` names the test-duration history used for scheduling.
+"""
+function run_parallel_testsuite(
+    testsuite::Dict{String, Expr};
+    fail_fast::Bool,
+    history_key::String = get(ENV, "CLIMACOMMS_DEVICE", "CPU"),
+)
     memory_per_worker =
         parse(Int, get(ENV, "TEST_WORKER_MEMORY_GB", "8")) * Int64(2)^30
     allocation = slurm_memory()
@@ -83,8 +98,6 @@ function run_parallel_tests(unit_tests; fail_fast::Bool)
         memory_per_worker,
         max_default_jobs = max(1, max_default_jobs),
         max_worker_rss,
-        # Keeps the duration history used for scheduling separate for CPU and
-        # GPU runs.
-        history_key = get(ENV, "CLIMACOMMS_DEVICE", "CPU"),
+        history_key,
     )
 end

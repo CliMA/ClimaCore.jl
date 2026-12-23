@@ -222,7 +222,9 @@ unit_tests = [
     # `MatrixFields/gpu_matrix_field_broadcasting.jl` is absent because its
     # cases need a process apiece, which this harness cannot give, since every
     # test runs in one process. The `gpu_matrix_field_broadcasting` Buildkite
-    # matrix drives them, one job per case.
+    # step runs them through
+    # `MatrixFields/gpu_matrix_field_broadcasting_parallel.jl`, one worker
+    # process per case.
 
     # Distributed (MPI) — registered for taxonomy completeness; filtered out on
     # single-process runs and driven by CI at fixed rank counts via srun/mpiexec

@@ -2,12 +2,13 @@
 # matrix_fields_broadcasting/ files (see the README there for what each one
 # tests).
 #
-# On GPU each case gets its own Buildkite job. Several of these compile for
-# minutes apiece, and running all of them in one process starved ptxas, which
-# was killed with SIGKILL partway through `test_scalar_15`. Set
-# `MATRIX_FIELD_BROADCASTING_CASE` to a case name to run only that one; with
-# the variable unset every case runs here, which is what a local `include` of
-# this file does.
+# Several of these compile for minutes apiece, and running all of them in one
+# process starved ptxas, which was killed with SIGKILL partway through
+# `test_scalar_15`. Buildkite therefore runs them through
+# `gpu_matrix_field_broadcasting_parallel.jl`, one worker process per case.
+# Set `MATRIX_FIELD_BROADCASTING_CASE` to a case name to run only that one
+# here; with the variable unset every case runs in this process, which is what
+# a local `include` of this file does.
 using Test
 include(joinpath(@__DIR__, "matrix_field_test_utils.jl"))
 using ClimaCore.MatrixFields
