@@ -63,6 +63,11 @@ function Base.hash(mesh::IntervalMesh, h::UInt)
     h = hash(mesh.faces, h)
     return h
 end
+# `==` compares only the domain and the face values, so a `Uniform` mesh with
+# `LinRange` faces equals an `UnknownStretch` mesh with the same faces in a
+# `Vector`. A topology keeps its mesh, so its cache must tell those apart.
+cache_key(mesh::IntervalMesh) =
+    (mesh, typeof(mesh), mesh.stretch, mesh.meta, mesh.reverse_mode)
 domain(mesh::IntervalMesh) = mesh.domain
 nelements(mesh::IntervalMesh) = length(mesh.faces) - 1
 elements(mesh::IntervalMesh) = Base.OneTo(nelements(mesh))

@@ -385,6 +385,16 @@ function read_mesh_new(reader::HDF5Reader, name::AbstractString)
         faces_type = get(attrs(group), "faces_type", nothing)
         stretch_type = get(attrs(group), "stretch_type", nothing)
         reverse_mode = get(attrs(group), "reverse_mode", false)
+        # An `UnknownStretch` mesh whose faces are a `LinRange` (as from
+        # `IntervalMesh(domain, mesh.faces)`) is rebuilt as written, not as a
+        # `Uniform` mesh: the two are `==` but have different types, so they
+        # give different spaces.
+        if faces_type == "Range" && stretch_type == "UnknownStretch"
+            return Meshes.IntervalMesh(
+                domain,
+                LinRange(domain.coord_min, domain.coord_max, nelements + 1),
+            )
+        end
         if stretch_type == "Uniform" || faces_type == "Range"
             return Meshes.IntervalMesh(
                 domain,

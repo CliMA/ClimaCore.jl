@@ -33,6 +33,8 @@ function Base.hash(mesh::RectilinearMesh, h::UInt)
     h = hash(mesh.intervalmesh2, h)
     return h
 end
+cache_key(mesh::RectilinearMesh) =
+    (cache_key(mesh.intervalmesh1), cache_key(mesh.intervalmesh2))
 
 
 function Base.summary(io::IO, mesh::RectilinearMesh)

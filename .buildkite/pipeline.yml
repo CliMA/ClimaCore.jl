@@ -126,47 +126,36 @@ steps:
 
   # GPU counterpart of the curated-suite group: the same fast-tier tests on a
   # GPU agent, where the harness drops `meta = :cpu_only` tests. `:integration`
-  # is absent from the matrix because all of its tests are `:smoke`-tier, which
-  # the tier step below runs. Multi-GPU / MPI (srun) steps are not
-  # harness-runnable and sit further below.
+  # is excluded because all of its tests are `:smoke`-tier, which the tier step
+  # below runs; `:gpu` and `:viz` have their own steps. Multi-GPU / MPI (srun)
+  # steps are not harness-runnable and sit further below.
   - group: "Unit: curated suite (GPU)"
     steps:
-      - label: "Unit (GPU) - {{matrix.subsystem}}"
-        key: unit_curated_suite_gpu_matrix
+      # Every subsystem in one job on one P100, through ParallelTestRunner
+      # (test/parallel_tests.jl). The tests mostly compile and leave the GPU
+      # idle, so 6 worker processes share it; 7 CPUs = 6 workers + the
+      # coordinator. Billing on central is CPU=1, P100=10, Mem=0, so this costs
+      # about half of one job per subsystem, and memory is free to request
+      # (workers peak near 9 GB each).
+      - label: "Unit (GPU) - parallel"
+        key: unit_curated_suite_gpu_parallel
         retry: *retry_policy
-        matrix:
-          setup:
-            subsystem:
-              - "datalayouts"
-              - "utilities"
-              - "geometry"
-              - "domains"
-              - "meshes"
-              - "topologies"
-              - "quadratures"
-              - "spaces"
-              - "fields"
-              - "operators"
-              - "matrixfields"
-              - "hypsography"
-              - "limiters"
-              - "io"
-              - "remapping"
-              - "quality"
         command:
           - "julia --project=.buildkite -e 'using CUDA; CUDA.versioninfo()'"
           - "julia --color=yes --project=.buildkite test/runtests.jl"
-        timeout_in_minutes: 60
+        timeout_in_minutes: 90
         env:
           CLIMACOMMS_DEVICE: "CUDA"
-          TEST_SUBSYSTEM: "{{matrix.subsystem}}"
+          TEST_PARALLEL: "true"
+          PTR_NUM_JOBS: 6
+          TEST_EXCLUDE_SUBSYSTEM: "integration,gpu,viz"
           TEST_EXCLUDE_TIER: "conv,inference,allocs,gpu,smoke"
-          # Runs in its own step below (it matches only that file, so it is safe
-          # for every subsystem).
+          # Runs in its own step below.
           TEST_EXCLUDE_TAG: "operators/integrals.jl"
         agents:
           slurm_gpus: 1
-          slurm_mem: 20G
+          slurm_cpus_per_task: 7
+          slurm_mem: 96G
 
       # The column integral tests compile about 20 minutes of GPU kernels, which
       # pushed the operators job past its time limit.
@@ -186,45 +175,27 @@ steps:
           slurm_gpus: 1
           slurm_mem: 20G
 
-      # One job per case. Several take minutes of ptxas time each, and sharing
-      # a process starves the assembler, which gets SIGKILLed partway through
-      # test_scalar_15, so they run here rather than in the curated harness.
-      - label: "Unit (GPU) - broadcasting {{matrix.case}}"
+      # One worker process per case, on one P100. Several cases take minutes
+      # of ptxas time each, and running all of them in one process starved the
+      # assembler, which got SIGKILLed partway through test_scalar_15, so they
+      # run here rather than in the curated harness. A separate step from the
+      # one above because these run bounds-checked (workers inherit the flag),
+      # while the curated :unit tier needs default bounds for its allocation
+      # gates. 7 CPUs = 6 workers + the coordinator; memory is not billed.
+      - label: "Unit (GPU) - broadcasting (parallel)"
         key: gpu_matrix_field_broadcasting
         retry: *retry_policy
-        matrix:
-          setup:
-            case:
-              - "test_scalar_1"
-              - "test_scalar_2"
-              - "test_scalar_3"
-              - "test_scalar_4"
-              - "test_scalar_5"
-              - "test_scalar_6"
-              - "test_scalar_7"
-              - "test_scalar_8"
-              - "test_scalar_9"
-              - "test_scalar_10"
-              - "test_scalar_11"
-              - "test_scalar_12"
-              - "test_scalar_13"
-              - "test_scalar_14"
-              - "test_scalar_15"
-              - "test_scalar_16"
-              - "test_scalar_17"
-              - "test_non_scalar_1"
-              - "test_non_scalar_2"
-              - "test_non_scalar_3"
-              - "test_non_scalar_4"
-              - "test_non_scalar_5"
         command:
-          - "julia --color=yes --check-bounds=yes --project=.buildkite test/MatrixFields/gpu_matrix_field_broadcasting.jl"
+          - "julia --color=yes --check-bounds=yes --project=.buildkite test/MatrixFields/gpu_matrix_field_broadcasting_parallel.jl"
+        timeout_in_minutes: 60
         env:
           CLIMACOMMS_DEVICE: "CUDA"
-          MATRIX_FIELD_BROADCASTING_CASE: "{{matrix.case}}"
+          PTR_NUM_JOBS: 6
+          TEST_FAIL_FAST: "false"
         agents:
           slurm_gpus: 1
-          slurm_mem: 20G
+          slurm_cpus_per_task: 7
+          slurm_mem: 96G
 
       - label: "Unit (GPU) - :gpu tier"
         key: unit_curated_suite_gpu

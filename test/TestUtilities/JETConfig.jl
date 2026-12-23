@@ -137,8 +137,11 @@ else
 end
 
 # Besides CUDA, `@assert`, and the threading launcher, ignore the type
-# instabilities from KrylovKit (eigsolve) and CoreLogging (@debug). Pass
-# `cuda_ext = true` to also ignore every report beneath ClimaCoreCUDAExt.
+# instabilities from KrylovKit (eigsolve), CoreLogging (@debug), and
+# StackTraces. `stacktrace()` looks up interpreted frames with runtime
+# dispatch, and every kernel launch can reach it, to name the kernel from its
+# call site (see `auto_launch!` in ClimaCoreCUDAExt). Pass `cuda_ext = true` to
+# also ignore every report beneath ClimaCoreCUDAExt.
 ignored_modules(; cuda_ext::Bool = false) = (
     cuda_frames(; cuda_ext)...,
     assert_frames...,
@@ -146,6 +149,7 @@ ignored_modules(; cuda_ext::Bool = false) = (
     scheduler_frames...,
     JET.AnyFrameModule(ClimaCore.MatrixFields.KrylovKit),
     JET.AnyFrameModule(Base.CoreLogging),
+    JET.AnyFrameModule(Base.StackTraces),
 )
 
 # Calls that are dispatched at runtime outside of ClimaCore:

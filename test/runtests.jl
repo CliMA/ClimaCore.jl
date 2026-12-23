@@ -222,7 +222,9 @@ unit_tests = [
     # `MatrixFields/gpu_matrix_field_broadcasting.jl` is absent because its
     # cases need a process apiece, which this harness cannot give, since every
     # test runs in one process. The `gpu_matrix_field_broadcasting` Buildkite
-    # matrix drives them, one job per case.
+    # step runs them through
+    # `MatrixFields/gpu_matrix_field_broadcasting_parallel.jl`, one worker
+    # process per case.
 
     # Distributed (MPI) — registered for taxonomy completeness; filtered out on
     # single-process runs and driven by CI at fixed rank counts via srun/mpiexec
@@ -349,8 +351,16 @@ end
 # defer the error until after all tests have run.
 fail_fast && error_on_invalid_tests(err)
 
-run_unit_tests!(unit_tests; fail_fast, prevent_leaky_tests)
-tabulate_tests(unit_tests)
+# `TEST_PARALLEL=true` runs the test files on worker processes (see
+# parallel_tests.jl), which prints its own timing summary.
+if get(ENV, "TEST_PARALLEL", "false") == "true"
+    include("parallel_tests.jl")
+    # Defined by the include above, in a newer world than this block.
+    Base.invokelatest(run_parallel_tests, unit_tests; fail_fast)
+else
+    run_unit_tests!(unit_tests; fail_fast, prevent_leaky_tests)
+    tabulate_tests(unit_tests)
+end
 
 error_on_invalid_tests(err)
 
