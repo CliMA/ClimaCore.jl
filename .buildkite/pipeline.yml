@@ -126,47 +126,36 @@ steps:
 
   # GPU counterpart of the curated-suite group: the same fast-tier tests on a
   # GPU agent, where the harness drops `meta = :cpu_only` tests. `:integration`
-  # is absent from the matrix because all of its tests are `:smoke`-tier, which
-  # the tier step below runs. Multi-GPU / MPI (srun) steps are not
-  # harness-runnable and sit further below.
+  # is excluded because all of its tests are `:smoke`-tier, which the tier step
+  # below runs; `:gpu` and `:viz` have their own steps. Multi-GPU / MPI (srun)
+  # steps are not harness-runnable and sit further below.
   - group: "Unit: curated suite (GPU)"
     steps:
-      - label: "Unit (GPU) - {{matrix.subsystem}}"
-        key: unit_curated_suite_gpu_matrix
+      # Every subsystem in one job on one P100, through ParallelTestRunner
+      # (test/parallel_tests.jl). The tests mostly compile and leave the GPU
+      # idle, so 6 worker processes share it; 7 CPUs = 6 workers + the
+      # coordinator. Billing on central is CPU=1, P100=10, Mem=0, so this costs
+      # about half of one job per subsystem, and memory is free to request
+      # (workers peak near 9 GB each).
+      - label: "Unit (GPU) - parallel"
+        key: unit_curated_suite_gpu_parallel
         retry: *retry_policy
-        matrix:
-          setup:
-            subsystem:
-              - "datalayouts"
-              - "utilities"
-              - "geometry"
-              - "domains"
-              - "meshes"
-              - "topologies"
-              - "quadratures"
-              - "spaces"
-              - "fields"
-              - "operators"
-              - "matrixfields"
-              - "hypsography"
-              - "limiters"
-              - "io"
-              - "remapping"
-              - "quality"
         command:
           - "julia --project=.buildkite -e 'using CUDA; CUDA.versioninfo()'"
           - "julia --color=yes --project=.buildkite test/runtests.jl"
-        timeout_in_minutes: 60
+        timeout_in_minutes: 90
         env:
           CLIMACOMMS_DEVICE: "CUDA"
-          TEST_SUBSYSTEM: "{{matrix.subsystem}}"
+          TEST_PARALLEL: "true"
+          PTR_NUM_JOBS: 6
+          TEST_EXCLUDE_SUBSYSTEM: "integration,gpu,viz"
           TEST_EXCLUDE_TIER: "conv,inference,allocs,gpu,smoke"
-          # Runs in its own step below (it matches only that file, so it is safe
-          # for every subsystem).
+          # Runs in its own step below.
           TEST_EXCLUDE_TAG: "operators/integrals.jl"
         agents:
           slurm_gpus: 1
-          slurm_mem: 20G
+          slurm_cpus_per_task: 7
+          slurm_mem: 96G
 
       # The column integral tests compile about 20 minutes of GPU kernels, which
       # pushed the operators job past its time limit.
