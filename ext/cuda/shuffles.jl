@@ -13,14 +13,14 @@ import StaticArrays
 end
 
 @inline shuffle_components(shfl::F, x::Union{Tuple, NamedTuple}) where {F} =
-    map(Base.Fix1(shuffle_components, shfl), x)
+    unrolled_map(Base.Fix1(shuffle_components, shfl), x)
 @inline shuffle_components(
     shfl::F,
     x::Union{Bool, Base.BitInteger, Base.IEEEFloat},
 ) where {F} = shfl(x)
 @inline shuffle_components(shfl::F, x::T) where {F, T} = DataLayouts.bitcast_struct(
     T,
-    map(shfl, DataLayouts.bitcast_struct(shuffle_words_type(T), x)),
+    unrolled_map(shfl, DataLayouts.bitcast_struct(shuffle_words_type(T), x)),
 )
 @generated shuffle_words_type(::Type{T}) where {T} =
     sizeof(T) % 4 == 0 ? NTuple{sizeof(T) ÷ 4, UInt32} :
