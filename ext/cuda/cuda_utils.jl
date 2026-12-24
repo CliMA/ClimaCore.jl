@@ -3,9 +3,18 @@ import ClimaCore.Fields
 import ClimaCore.DataLayouts
 import ClimaCore.Utilities
 
-function uncached_device_attributes()
-    device = CUDA.device()
-    @noconsts get_attr(code) = Int(CUDA.attribute(device, code))
+# By default, the attributes are read from the device of the current context, or from the
+# first device if there is none. Unlike CUDA.device(), this doesn't initialize CUDA.jl's
+# task-local state (which creates a context), so it can be called from generated functions.
+function uncached_device_attributes(
+    dev = try
+        CUDA.current_device()
+    catch error
+        error isa UndefRefError || rethrow()
+        CUDA.CuDevice(0)
+    end,
+)
+    @noconsts get_attr(code) = Int(CUDA.attribute(dev, code))
     sm_version = (
         get_attr(CUDA.DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR),
         get_attr(CUDA.DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR),
@@ -56,6 +65,10 @@ function uncached_device_attributes()
     )
 end
 
+# The device in an error message, by its index and name. Printing a CuDevice itself would
+# dispatch at runtime (see test/TestUtilities/JETConfig.jl).
+device_string(dev = CUDA.device()) = "device $(CUDA.deviceid(dev)) ($(CUDA.name(dev)))"
+
 const DEVICE_ATTRIBUTE_CACHE =
     Ref{Utilities.return_type(uncached_device_attributes, Tuple{})}()
 const DEVICE_ATTRIBUTE_CACHE_INITIALIZED = Threads.Atomic{Bool}(false)
@@ -71,6 +84,8 @@ if done more than once, so all attributes are cached after the first call. An
 `Atomic` initialization flag is used to ensure that every thread either sees a
 fully written cache or sets the cache itself. Any thread can set the cache, as
 ClimaComms only targets one device from threads launched by the same process.
+The attributes are read without initializing CUDA.jl's task-local state (see
+`uncached_device_attributes`).
 """
 function device_attributes()
     DEVICE_ATTRIBUTE_CACHE_INITIALIZED[] && return DEVICE_ATTRIBUTE_CACHE[]
