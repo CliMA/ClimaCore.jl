@@ -13,8 +13,10 @@ main
   unchanged. An `IJHMask` now also keeps its number of active columns on the
   host, which `DataLayouts.num_active_columns` gives.
 - ![][badge-🚀performance] `launch_configuration` now ranks block sizes by the
-  fewest rounds of blocks, then by the most threads. A partial last round takes
-  as long as a full one. This applies only when every item of a non-strict GPU
+  fewest waves of blocks, then by the most threads. A partial last wave takes
+  as long as a full one. If some block size gives at most one block for each
+  multiprocessor, the smallest such block size is picked instead of the one
+  with the most threads. This applies only when every item of a non-strict GPU
   launch can have its own thread within the wave cap. Only grid and block sizes
   change.
 - ![][badge-🚀performance] Before a GPU slice loop is launched, the host only

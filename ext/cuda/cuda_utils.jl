@@ -89,8 +89,12 @@ end
 # memory fence, not a barrier). None of these affects the named-barrier count,
 # so the limit is irrelevant here.
 # https://gitlab.com/nvidia/headers/cuda-individual/cudart/-/blob/main/cuda_occupancy.h#L1282-1777
-function max_active_blocks(threads_per_block, regs_per_thread, shmem_per_block)
-    attrs = device_attributes()
+function max_active_blocks(
+    attrs,
+    threads_per_block,
+    regs_per_thread,
+    shmem_per_block,
+)
     round_up(n, divisor) = cld(n, divisor) * divisor # round n up to next multiple of divisor
 
     (max_blocks_per_sm, limit) = (attrs.max_blocks_per_sm, :num_blocks)
@@ -170,14 +174,56 @@ function uncached_launch_configuration(
     dynamic_shmem,
     config_args...,
 )
-    attrs = device_attributes()
     cu_func_attrs = CUDA.attributes(cu_func)
-    regs_per_thread = Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_NUM_REGS])
-    shmem_per_block = Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_SHARED_SIZE_BYTES])
-    max_threads_per_block = min(
+    (config, user_constraints_ignorable) = search_launch_configuration(
+        device_attributes(),
+        Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_NUM_REGS]),
+        Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_SHARED_SIZE_BYTES]),
         Int(cu_func_attrs[CUDA.FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK]),
-        attrs.max_threads_per_block,
+        strict,
+        max_waves,
+        user_granularity,
+        dynamic_shmem,
+        config_args...,
     )
+
+    # Compare searches unaffected by max_waves, user_granularity, and config_args against
+    # CUDA's search, which ignores the number of waves and uses a granularity of one warp.
+    if DataLayouts.VALIDATE_LAUNCH_CONFIGURATIONS[] && user_constraints_ignorable
+        min_blocks_per_wave = cld(config.blocks, max_waves)
+        cuda_config = (; blocks = min_blocks_per_wave, threads = config.threads)
+        # CUDA's shmem is the dynamic shared memory alone (it adds the static memory itself).
+        @assert CUDA.launch_configuration(cu_func; shmem = dynamic_shmem) == cuda_config
+    end
+
+    # A block above the function's limit on dynamic shared memory (48 KB less its static
+    # shared memory, until it is raised) needs the limit raised first: once, since the
+    # configuration is cached, and never lowered, since the launches of the function's other
+    # configurations may need the earlier limit.
+    dynamic_bytes = dynamic_shmem(config.threads)
+    attribute = CUDA.FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+    cu_func_attrs[attribute] < dynamic_bytes && (cu_func_attrs[attribute] = dynamic_bytes)
+
+    return config
+end
+
+# The search of uncached_launch_configuration, as a function of the device's attributes
+# (see device_attributes) and of the kernel's registers per thread, static shared memory
+# per block, and largest block, so that it can be tested without the device or the kernel.
+# Also returns whether the result is unaffected by max_waves, user_granularity, and
+# config_args, which makes it comparable to the result of CUDA's own search.
+function search_launch_configuration(
+    attrs,
+    regs_per_thread,
+    shmem_per_block,
+    max_threads_per_block,
+    strict,
+    max_waves,
+    user_granularity,
+    dynamic_shmem,
+    config_args...,
+)
+    max_threads_per_block = min(max_threads_per_block, attrs.max_threads_per_block)
     max_blocks = attrs.max_grid_dim_x
 
     get_user_max_threads_per_block(user_max_threads) = user_max_threads
@@ -212,18 +258,25 @@ function uncached_launch_configuration(
     # waves. Its block size is then chosen by these rules, in order:
     #  1. The fewest waves. A partly filled last wave takes as long as a full one.
     #     Threads beyond the last item return at once, so they cost little.
-    #  2. The most threads.
-    #  3. The largest block, since fewer blocks mean less block-scheduling latency.
+    #  2. At most one block for each multiprocessor, and of the block sizes that
+    #     give that, the smallest, which uses the most multiprocessors.
+    #  3. The most threads.
+    #  4. The largest block, since fewer blocks mean less block-scheduling latency.
     # Strict launches, and launches that need more than max_waves waves, use only the
-    # second and third rules. A block size is never chosen if it would reduce the
-    # number of blocks below the number of multiprocessors.
+    # last two rules, and never a block size that would reduce the number of blocks
+    # below the number of multiprocessors.
     (best_threads_per_block, best_num_blocks, best_limit) = (0, 0, :user)
-    best_num_rounds = typemax(Int)
+    best_num_waves = typemax(Int)
+    best_has_at_most_one_block_per_sm = false
     for num_units in 1:max_units
         threads_per_block = min(num_units * unit, max_threads_per_block)
         total_shmem_per_block = shmem_per_block + dynamic_shmem(threads_per_block)
-        (max_blocks_per_wave, limit) =
-            max_active_blocks(threads_per_block, regs_per_thread, total_shmem_per_block)
+        (max_blocks_per_wave, limit) = max_active_blocks(
+            attrs,
+            threads_per_block,
+            regs_per_thread,
+            total_shmem_per_block,
+        )
         user_constraints_ignorable &= max_blocks_per_wave * max_waves <= max_blocks
         num_blocks = min(max_blocks_per_wave * max_waves, max_blocks)
         if !isempty(config_args)
@@ -233,21 +286,35 @@ function uncached_launch_configuration(
                 (num_blocks, limit) = (user_max_blocks, :user)
             end
         end
-        num_rounds = cld(num_blocks, max(max_blocks_per_wave, 1))
+        num_waves = cld(num_blocks, max(max_blocks_per_wave, 1))
         more_threads =
             threads_per_block * num_blocks >= best_threads_per_block * best_num_blocks
-        spreads = num_blocks >= attrs.sm_count || num_blocks >= best_num_blocks
-        accept = if !strict && limit == :user && best_limit == :user
-            spreads && (
-                num_rounds < best_num_rounds ||
-                (num_rounds == best_num_rounds && more_threads)
-            )
+        # Floor: no fewer busy multiprocessors than the best candidate so far.
+        fills_sms = num_blocks >= min(attrs.sm_count, best_num_blocks)
+        # Ceiling: at most one block for each multiprocessor (and at least one block).
+        at_most_one_block_per_sm = 0 < num_blocks <= attrs.sm_count
+        # The caller's limit, not the device's, sets the number of blocks, so the launch
+        # has max_threads threads or more. Non-strict callers pass their number of
+        # items as max_threads, which gives every item its own thread.
+        covers_max_threads = !strict && limit == :user && best_limit == :user
+        accept = if !covers_max_threads
+            more_threads && fills_sms # rules 3 and 4
+        elseif best_has_at_most_one_block_per_sm
+            false # rule 2: the smallest block size that fits is kept
+        elseif at_most_one_block_per_sm
+            true # rule 2
         else
-            more_threads && spreads
+            # rules 1, 3, and 4
+            fills_sms && (
+                num_waves < best_num_waves ||
+                (num_waves == best_num_waves && more_threads)
+            )
         end
         if accept
-            (best_threads_per_block, best_num_blocks, best_limit, best_num_rounds) =
-                (threads_per_block, num_blocks, limit, num_rounds)
+            (best_threads_per_block, best_num_blocks, best_limit, best_num_waves) =
+                (threads_per_block, num_blocks, limit, num_waves)
+            # This is only read when covers_max_threads is true (see accept).
+            best_has_at_most_one_block_per_sm = at_most_one_block_per_sm
         end
     end
 
@@ -264,28 +331,9 @@ function uncached_launch_configuration(
         ),
     )
 
-    # Compare searches unaffected by max_waves, user_granularity, and config_args against
-    # CUDA's search, which ignores the number of waves and uses a granularity of one warp.
-    if DataLayouts.VALIDATE_LAUNCH_CONFIGURATIONS[] && user_constraints_ignorable
-        min_blocks_per_wave = cld(best_num_blocks, max_waves)
-        cuda_config = (; blocks = min_blocks_per_wave, threads = best_threads_per_block)
-        # CUDA's shmem is the dynamic shared memory alone (it adds the static memory itself).
-        @assert CUDA.launch_configuration(cu_func; shmem = dynamic_shmem) == cuda_config
-    end
-
-    # A block above the function's limit on dynamic shared memory (48 KB less its static
-    # shared memory, until it is raised) needs the limit raised first: once, since the
-    # configuration is cached, and never lowered, since the launches of the function's other
-    # configurations may need the earlier limit.
-    dynamic_bytes = dynamic_shmem(best_threads_per_block)
-    attribute = CUDA.FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
-    cu_func_attrs[attribute] < dynamic_bytes && (cu_func_attrs[attribute] = dynamic_bytes)
-
-    return (;
-        threads = best_threads_per_block,
-        blocks = best_num_blocks,
-        limit = best_limit,
-    )
+    config =
+        (; threads = best_threads_per_block, blocks = best_num_blocks, limit = best_limit)
+    return (config, user_constraints_ignorable)
 end
 
 # Keyed by function handles, so that lookups allocate nothing (the type of the handle is
