@@ -227,3 +227,191 @@ end
     @test isempty(TU.recorded_kernels(() -> point_loop!(Val(:auto))))
     @test isempty(TU.recorded_kernels(() -> column_loop!(Val(:auto))))
 end
+
+# The search for a launch configuration depends on the device and on the kernel's
+# resources, so it is tested here with given numbers of registers per thread: first with
+# the attributes of an A100, which makes the expected shapes the same on every device,
+# and then with other attributes, including those of this device, for shapes that follow
+# from the number of multiprocessors.
+@testset "block sizes of launch configurations" begin
+    CUDA_EXT = Base.get_extension(ClimaCore, :ClimaCoreCUDAExt)
+    a100_attributes = (;
+        threads_per_warp = 32,
+        max_block_dim_x = 1024,
+        max_block_dim_y = 1024,
+        max_block_dim_z = 64,
+        max_grid_dim_x = 2147483647,
+        max_grid_dim_y = 65535,
+        max_grid_dim_z = 65535,
+        sm_count = 108,
+        max_threads_per_block = 1024,
+        max_threads_per_sm = 2048,
+        max_regs_per_block = 65536,
+        max_regs_per_sm = 65536,
+        max_shmem_per_block = 49152,
+        max_shmem_per_sm = 167936,
+        reserved_shmem_per_block = 1024,
+        max_shmem_per_block_optin = 166912,
+        regs_per_allocation = 256,
+        shmem_per_allocation = 128,
+        max_regs_per_thread = 256,
+        schedulers_per_sm = 4,
+        max_blocks_per_sm = 32,
+        max_schedulers_per_sm = 4,
+    )
+    device_attributes = CUDA_EXT.device_attributes()
+    @test issetequal(keys(a100_attributes), keys(device_attributes))
+
+    # The result of the search and whether it is comparable to CUDA's own search, for a
+    # kernel with the given registers per thread and limits given as for
+    # launch_configuration (max_threads, or max_threads_per_block and max_blocks).
+    search(
+        regs_per_thread,
+        limits...;
+        attributes = a100_attributes,
+        strict = false,
+        max_waves = 16,
+        granularity = nothing,
+        static_shmem = 0,
+        shmem = CUDA_EXT.NO_DYNAMIC_SHMEM,
+        kernel_max_threads_per_block = attributes.max_threads_per_block,
+    ) = CUDA_EXT.search_launch_configuration(
+        attributes,
+        regs_per_thread,
+        static_shmem,
+        kernel_max_threads_per_block,
+        strict,
+        max_waves,
+        granularity,
+        shmem,
+        limits...,
+    )
+    function threads_and_blocks(args...; kwargs...)
+        (config, _) = search(args...; kwargs...)
+        return (config.threads, config.blocks)
+    end
+    (num_columns, num_levels) = (24576, 79)
+    num_points = num_columns * num_levels
+    num_sms = a100_attributes.sm_count
+
+    # With a thread for every column, the smallest block size that gives at most one
+    # block for each multiprocessor is chosen. Without that rule, these launches would be
+    # (160, 154), (224, 110), and (224, 110), with two blocks on some multiprocessors.
+    # The launch with one wave would be (160, 154), and those with shared memory or a
+    # granularity would be (224, 110), (160, 154), and (189, 131).
+    @test threads_and_blocks(150, num_columns) == (256, 96)
+    @test threads_and_blocks(46, num_columns) == (256, 96)
+    @test threads_and_blocks(20, num_columns) == (256, 96)
+    @test threads_and_blocks(150, num_columns; max_waves = 1) == (256, 96)
+    @test threads_and_blocks(20, num_columns; static_shmem = 100000) == (256, 96)
+    shmem = CUDA_EXT.DynamicShmem(400, 1)
+    @test threads_and_blocks(20, num_columns; shmem) == (256, 96)
+    @test threads_and_blocks(20, num_columns; granularity = 63) == (252, 98)
+
+    # The rule needs blocks on at least 85% of the multiprocessors, which is 92 of them.
+    # One more item than a block of 160 threads for each multiprocessor holds takes
+    # blocks of 192 threads, of which there are 91 for up to 17472 items. Without the
+    # rule, both launches would be (160, 110).
+    @test threads_and_blocks(20, 17472) == (160, 110)
+    @test threads_and_blocks(20, 17473) == (192, 92)
+
+    # The rule does not leave half of the multiprocessors idle when one more item than
+    # a small block for each multiprocessor holds takes the next block size. The shapes
+    # from here on are the same with and without the rule.
+    @test threads_and_blocks(20, num_sms * 32) == (32, num_sms)
+    @test threads_and_blocks(20, num_sms * 32 + 1) == (32, num_sms + 1)
+    @test threads_and_blocks(20, num_sms * 64 + 1) == (64, num_sms + 1)
+    @test threads_and_blocks(20, num_sms * 96 + 1) == (96, num_sms + 1)
+
+    # Fewer items than a warp, or than a warp for each multiprocessor
+    @test threads_and_blocks(20, 1) == (1, 1)
+    @test threads_and_blocks(20, 31) == (31, 1)
+    @test threads_and_blocks(20, 33) == (32, 2)
+    @test threads_and_blocks(20, 33; strict = true) == (33, 1)
+    @test threads_and_blocks(20, 100) == (32, 4)
+
+    # Launches with too many items for one block on each multiprocessor, strict
+    # launches, and launches that need more waves than allowed are chosen by the other
+    # rules, as are launches whose block sizes cannot give one block on each of most
+    # multiprocessors.
+    @test threads_and_blocks(150, num_sms * 384) == (384, num_sms)
+    @test threads_and_blocks(150, num_sms * 384 + 1) == (384, num_sms + 1)
+    @test threads_and_blocks(46, num_sms * 1024 + 1) == (576, 193)
+    @test threads_and_blocks(20, 221183) == (1024, 216)
+    @test threads_and_blocks(150, num_points) == (384, 1728)
+    @test threads_and_blocks(20, num_points) == (672, 2890)
+    @test threads_and_blocks(150, num_columns; strict = true) == (192, 128)
+    @test threads_and_blocks(20, num_points; strict = true) == (1024, 1896)
+    @test threads_and_blocks(20, 3538943; strict = true) == (64, 55295)
+    @test threads_and_blocks(150, num_points; max_waves = 1) == (384, 108)
+    @test threads_and_blocks(150, 10^9) == (384, 1728)
+    @test threads_and_blocks(150) == (384, 1728)
+    @test threads_and_blocks(20, num_columns; granularity = 100) == (200, 123)
+    @test threads_and_blocks(
+        20, num_columns;
+        kernel_max_threads_per_block = 200,
+    ) == (160, 154)
+    shmem = CUDA_EXT.DynamicShmem(1024, 1)
+    @test threads_and_blocks(20, num_columns; shmem) == (160, 154)
+    @test threads_and_blocks(
+        20, 10000;
+        static_shmem = 100000,
+        max_waves = 1,
+    ) == (64, num_sms)
+    @test_throws ArgumentError search(20, num_columns; static_shmem = 200000)
+
+    # A maximum number of blocks is not a number of items, so the rule is not applied
+    # to it, even in a launch that is not strict.
+    @test threads_and_blocks(20, 256, 50) == (256, 50)
+    @test threads_and_blocks(150, 1024, num_sms) == (384, num_sms)
+    @test threads_and_blocks(20, 64, 50; strict = true) == (64, 50)
+    @test threads_and_blocks(20, 64, 10^6; strict = true) == (64, 55296)
+
+    # What limits the number of blocks, and whether the result can be compared to that
+    # of CUDA's search, which has neither waves nor the rule above
+    @test search(150) == ((; threads = 384, blocks = 1728, limit = :registers), true)
+    @test search(20, num_columns) == ((; threads = 256, blocks = 96, limit = :user), false)
+    @test search(20, 64, 10^6; strict = true)[1].limit == :num_blocks
+    @test search(20, 10000; static_shmem = 100000, max_waves = 1)[1].limit ==
+          :shared_memory
+    @test search(
+        20, 107100;
+        static_shmem = 100000,
+        max_waves = 1,
+        kernel_max_threads_per_block = 1000,
+    ) == ((; threads = 992, blocks = num_sms, limit = :user), false)
+
+    # On any device with several multiprocessors, a light kernel with a thread for each
+    # of n items gets one block of the given size on every multiprocessor when n is
+    # that size for each of them. One more item never leaves more than 15% of them
+    # idle. A strict launch has at most n threads, and another launch has at least n.
+    all_attributes = (
+        a100_attributes,
+        merge(a100_attributes, (; sm_count = 2)),
+        merge(
+            a100_attributes,
+            (; sm_count = 40, max_threads_per_sm = 1024, max_blocks_per_sm = 16),
+        ),
+        (device_attributes.sm_count > 1 ? (device_attributes,) : ())...,
+    )
+    for attributes in all_attributes
+        (; sm_count, threads_per_warp, max_threads_per_block) = attributes
+        for threads in (threads_per_warp, 8 * threads_per_warp, max_threads_per_block)
+            n = sm_count * threads
+            @test threads_and_blocks(20, n; attributes) == (threads, sm_count)
+            @test threads_and_blocks(20, n - 1; attributes) == (threads, sm_count)
+            (strict_threads, strict_blocks) =
+                threads_and_blocks(20, n - 1; attributes, strict = true)
+            @test 0 < strict_threads * strict_blocks <= n - 1
+            (next_threads, next_blocks) = threads_and_blocks(20, n + 1; attributes)
+            @test next_threads * next_blocks >= n + 1
+            @test 20 * next_blocks >= 17 * sm_count
+            if threads == 8 * threads_per_warp
+                @test next_threads == threads + threads_per_warp
+                @test next_blocks <= sm_count
+            elseif threads == max_threads_per_block
+                @test next_blocks > sm_count
+            end
+        end
+    end
+end
