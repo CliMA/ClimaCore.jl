@@ -273,16 +273,24 @@ function search_launch_configuration(
     # waves. Its block size is then chosen by these rules, in order:
     #  1. The fewest waves. A partly filled last wave takes as long as a full one.
     #     Threads beyond the last item return at once, so they cost little.
-    #  2. At most one block for each multiprocessor, and of the block sizes that
-    #     give that, the smallest, which uses the most multiprocessors.
+    #  2. One block on each of most multiprocessors: the smallest block size that
+    #     gives at most one block for each multiprocessor, if its blocks are on at
+    #     least min_even_sms of them. Slightly more blocks than multiprocessors
+    #     would put two blocks on some and one on the others. Such a block size
+    #     takes one wave, so the first rule holds for it. This rule is only for a
+    #     launch limited by max_threads alone.
     #  3. The most threads.
     #  4. The largest block, since fewer blocks mean less block-scheduling latency.
     # Strict launches, and launches that need more than max_waves waves, use only the
-    # last two rules, and never a block size that would reduce the number of blocks
-    # below the number of multiprocessors.
+    # last two rules. Other than by the second rule, a block size is never chosen if
+    # it would reduce the number of blocks below the number of multiprocessors.
     (best_threads_per_block, best_num_blocks, best_limit) = (0, 0, :user)
     best_num_waves = typemax(Int)
-    best_has_at_most_one_block_per_sm = false
+    best_is_even = false
+    # The second rule was only measured with blocks on 89% of the multiprocessors. With
+    # blocks on far fewer, as when one more item needs the next block size, it is not
+    # known to help, so the cutoff is set just below the measured case, at 85%.
+    min_even_sms = cld(17 * attrs.sm_count, 20)
     for num_units in 1:max_units
         threads_per_block = min(num_units * unit, max_threads_per_block)
         total_shmem_per_block = shmem_per_block + dynamic_shmem(threads_per_block)
@@ -306,17 +314,19 @@ function search_launch_configuration(
             threads_per_block * num_blocks >= best_threads_per_block * best_num_blocks
         # Floor: no fewer busy multiprocessors than the best candidate so far.
         fills_sms = num_blocks >= min(attrs.sm_count, best_num_blocks)
-        # Ceiling: at most one block for each multiprocessor (and at least one block).
-        at_most_one_block_per_sm = 0 < num_blocks <= attrs.sm_count
+        # One block on each of most multiprocessors, in a launch limited by max_threads
+        # alone (max_blocks of the other form is not a number of items).
+        is_even =
+            length(config_args) == 1 && min_even_sms <= num_blocks <= attrs.sm_count
         # The caller's limit, not the device's, sets the number of blocks, so the launch
         # has max_threads threads or more. Non-strict callers pass their number of
         # items as max_threads, which gives every item its own thread.
         covers_max_threads = !strict && limit == :user && best_limit == :user
         accept = if !covers_max_threads
             more_threads && fills_sms # rules 3 and 4
-        elseif best_has_at_most_one_block_per_sm
-            false # rule 2: the smallest block size that fits is kept
-        elseif at_most_one_block_per_sm
+        elseif best_is_even
+            false # rule 2: the smallest such block size is kept
+        elseif is_even
             true # rule 2
         else
             # rules 1, 3, and 4
@@ -329,9 +339,11 @@ function search_launch_configuration(
             (best_threads_per_block, best_num_blocks, best_limit, best_num_waves) =
                 (threads_per_block, num_blocks, limit, num_waves)
             # This is only read when covers_max_threads is true (see accept).
-            best_has_at_most_one_block_per_sm = at_most_one_block_per_sm
+            best_is_even = is_even
         end
     end
+    # CUDA's search has no second rule, so its result is not comparable to this one.
+    user_constraints_ignorable &= !(best_is_even && !strict && best_limit == :user)
 
     # Every candidate was rejected (see max_active_blocks), or the user asked for no
     # threads; the shared memory of a launch is the usual cause, since a kernel's static
@@ -434,12 +446,17 @@ waves. Its block size is then chosen by these rules, in order:
 
  1. The fewest waves. A partly filled last wave takes as long as a full one.
     Threads beyond the last item return at once, so they cost little.
- 2. The most threads.
- 3. The largest block, since fewer blocks mean less block-scheduling latency.
+ 2. One block on each of most multiprocessors: the smallest block size that gives
+    at most one block for each multiprocessor, if its blocks are on at least 85%
+    of them. Slightly more blocks than multiprocessors would put two blocks on
+    some and one on the others. This rule is only for a launch limited by
+    `max_threads` alone.
+ 3. The most threads.
+ 4. The largest block, since fewer blocks mean less block-scheduling latency.
 
 Strict launches, and launches that need more than `max_waves` waves, use only the
-second and third rules. A block size is never chosen if it would reduce the number
-of blocks below the number of multiprocessors.
+last two rules. Other than by the second rule, a block size is never chosen if it
+would reduce the number of blocks below the number of multiprocessors.
 
 A kernel that uses dynamic shared memory is given it as a [`DynamicShmem`](@ref) `shmem`,
 which every block size considered has to accommodate along with the kernel's static
