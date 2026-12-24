@@ -4,6 +4,11 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] On GPUs, tridiagonal solves of columns with at most 32
+  levels no longer fail to compile when a matrix entry is 128 bytes or longer,
+  like a 4×4 `Float64` block. The rows that neighboring threads exchange by
+  shuffles are now mapped with `unrolled_map`, which is inferred for any length.
+  Fixes [#2764](https://github.com/CliMA/ClimaCore.jl/issues/2764).
 - ![][badge-🚀performance] On GPUs, a masked loop is now launched for the
   columns that its `IJHMask` leaves active, not for all columns. This covers
   `DataLayouts.foreach_column`, `foreach_point`, and the `Field` broadcasts,

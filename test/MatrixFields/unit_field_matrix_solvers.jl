@@ -934,3 +934,22 @@ USING_CUDA && @testset "kernels of solvers with and without parallel solves" beg
         @test norm(parent(b_test) .- parent(b)) / norm(parent(b)) < 1e-12
     end
 end
+
+# A block of 4×4 Float64 entries is 32 words long, which Base's map cannot infer
+# when the rows of a parallel solve are exchanged by shuffles within a GPU warp.
+import StaticArrays: SMatrix, SVector
+@testset "tridiagonal solves of block matrices" begin
+    for FT in (Float32, Float64), N in (3, 4), velem in (10, 32, 40)
+        center_space = test_spaces(FT; velem)[1]
+        seed!(1)
+        M = SMatrix{N, N, FT, N * N}
+        identity_row = TridiagonalMatrixRow(zero(M), M(I), zero(M))
+        A = random_field(TridiagonalMatrixRow{M}, center_space) ./ FT(40) .+ (identity_row,)
+        b = random_field(SVector{N, FT}, center_space)
+        x = similar(b)
+        MatrixFields.single_field_solve!(x, A, b)
+        b_test = @. A * x
+        error = norm(Array(parent(b_test)) .- Array(parent(b))) / norm(Array(parent(b)))
+        @test error < 10 * eps(FT)
+    end
+end
