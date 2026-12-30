@@ -203,6 +203,35 @@ function fd_tuple_flux_results(center_space, face_space)
     return ((@. div_sv(lvl(u³, ρq, FT(0.5)))), (@. div_sv_ex(up3(u³, ρq))))
 end
 
+# The mean over the two faces of each cell, where the first interior face replaces
+# the bottom face, and the last interior face the top face. Each of the two
+# boundary values is a level of the operand, which varies between columns.
+function mean_over_interior_faces(x)
+    top_level = Spaces.nlevels(axes(x)) - 1 - Fields.half
+    below = Operators.BottomBiasedF2C(
+        bottom = Operators.SetValue(Fields.level(x, 1 + Fields.half)),
+    )
+    above = Operators.TopBiasedF2C(
+        top = Operators.SetValue(Fields.level(x, top_level)),
+    )
+    return @. (below(x) + above(x)) / 2
+end
+
+# Mean gradients of a scalar (vector-valued) and of a vector (tensor-valued).
+function fd_level_boundary_results(center_space)
+    FT = Spaces.undertype(center_space)
+    (; lat, z) = Fields.coordinate_field(center_space)
+    f = @. (2 + sind(lat)) * z^2
+    u = @. Geometry.UVWVector(f, 2 * f, z)
+    zero_u = Geometry.UVWVector(FT(0), FT(0), FT(0))
+    ∇f_bc = Operators.SetGradient(Geometry.WVector(FT(0)))
+    ∇u_bc = Operators.SetGradient(Geometry.outer(Geometry.WVector(FT(0)), zero_u))
+    ∇f = Operators.GradientC2F(bottom = ∇f_bc, top = ∇f_bc).(f)
+    gradᵥ_u = Operators.GradientC2F(bottom = ∇u_bc, top = ∇u_bc)
+    ∇u = @. Geometry.project((Geometry.UVWAxis(),), gradᵥ_u(u))
+    return (mean_over_interior_faces(∇f), mean_over_interior_faces(∇u))
+end
+
 @testset "boundary-only column, Nv = 1 (device vs CPU) [$FT]" for FT in (
     Float32,
     Float64,
@@ -479,5 +508,29 @@ end
             @test device_matches_cpu(field, field_cpu; rtol = 10 * eps(FT))
             @test all(isfinite, Array(parent(field)))
         end
+    end
+end
+
+@testset "levels of fields as boundary values (device vs CPU) [$FT]" for FT in (
+    Float32,
+    Float64,
+)
+    sphere_space(device) = ExtrudedCubedSphereSpace(
+        FT;
+        z_elem = 10,
+        z_min = 0,
+        z_max = 1,
+        radius = 10,
+        h_elem = 2,
+        n_quad_points = 3,
+        device,
+        context = ClimaComms.SingletonCommsContext(device),
+        staggering = CellCenter(),
+    )
+    results = fd_level_boundary_results(sphere_space(test_device))
+    results_cpu = fd_level_boundary_results(sphere_space(cpu_device))
+    for (field, field_cpu) in zip(results, results_cpu)
+        @test device_matches_cpu(field, field_cpu; rtol = 10 * eps(FT))
+        @test all(isfinite, Array(parent(field)))
     end
 end
