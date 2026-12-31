@@ -4,6 +4,9 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] The product of two `FieldMatrix`es can now have entries
+  that only depend on `UniformScaling`s or `DiagonalMatrixRow`s. Such a product
+  used to throw an "Invalid FieldMatrix entry" error.
 - ![][badge-🚀performance] On GPUs, a masked loop is now launched for the
   columns that its `IJHMask` leaves active, not for all columns. This covers
   `DataLayouts.foreach_column`, `foreach_point`, and the `Field` broadcasts,

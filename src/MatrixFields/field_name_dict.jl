@@ -988,7 +988,7 @@ end
             keys(matrix),
             keys(vector_or_matrix),
         )
-        summand_bcs = map(summand_names) do summand_name
+        summands = map(summand_names) do summand_name
             key1, key2 = matrix_product_argument_keys(product_key, summand_name)
             entry1 = matrix[key1]
             entry2 = vector_or_matrix[key2]
@@ -997,9 +997,8 @@ end
                 entry2 isa ScalingFieldMatrixEntry
             )
                 product_value = scaling_value(entry1) * scaling_value(entry2)
-                product_value isa Number ?
-                (UniformScaling(product_value),) :
-                (DiagonalMatrixRow(product_value),)
+                product_value isa Number ? UniformScaling(product_value) :
+                DiagonalMatrixRow(product_value)
             elseif entry1 isa ScalingFieldMatrixEntry
                 Base.Broadcast.broadcasted(*, (scaling_value(entry1),), entry2)
             elseif entry2 isa ScalingFieldMatrixEntry
@@ -1008,8 +1007,18 @@ end
                 Base.Broadcast.broadcasted(*, entry1, entry2)
             end
         end
-        length(summand_bcs) == 1 ? summand_bcs[1] :
-        Base.Broadcast.broadcasted(+, summand_bcs...)
+        # A sum of only scaling entries is a scaling entry. In a sum with Fields,
+        # each scaling entry is wrapped in a Tuple, so that it is broadcasted.
+        if length(summands) == 1
+            summands[1]
+        elseif unrolled_all(Base.Fix2(isa, ScalingFieldMatrixEntry), summands)
+            unrolled_reduce(+, summands)
+        else
+            summand_bcs = unrolled_map(summands) do summand
+                summand isa ScalingFieldMatrixEntry ? (summand,) : summand
+            end
+            Base.Broadcast.broadcasted(+, summand_bcs...)
+        end
     end
     return FieldNameDict(product_keys, entries)
 end

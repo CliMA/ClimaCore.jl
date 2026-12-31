@@ -915,3 +915,60 @@ end
 
     # FieldNameDict broadcast operations are tested in unit_field_matrix_solvers.jl.
 end
+
+@testset "FieldMatrix Products of Scaling Entries" begin
+    FT = Float64
+    center_space, _ = test_spaces(FT)
+    CT3XC3 = typeof(
+        zero(Geometry.Contravariant3Vector{FT}) *
+        zero(Geometry.Covariant3Vector{FT})',
+    )
+    I_CT3XC3 = DiagonalMatrixRow(Geometry.Tensor(I, axes(zero(CT3XC3))))
+
+    for I_a in (one(FT) * I, I_CT3XC3)
+        # Every entry of the product is a single product of scaling entries.
+        matrix1 = MatrixFields.FieldMatrix(
+            (@name(foo), @name(foo)) => 2 * I_a,
+            (@name(a), @name(foo)) => 3 * I_a,
+        )
+        matrix2 = MatrixFields.FieldMatrix(
+            (@name(foo), @name(foo)) => 5 * I_a,
+            (@name(foo), @name(a)) => 7 * I_a,
+        )
+        @test_all matrix1 .* matrix2 == MatrixFields.FieldMatrix(
+            (@name(foo), @name(foo)) => 10 * I_a,
+            (@name(foo), @name(a)) => 14 * I_a,
+            (@name(a), @name(foo)) => 15 * I_a,
+            (@name(a), @name(a)) => 21 * I_a,
+        )
+
+        # The only entry of the product is a sum of products of scaling entries.
+        matrix_row = MatrixFields.FieldMatrix(
+            (@name(foo), @name(foo)) => 2 * I_a,
+            (@name(foo), @name(a)) => 3 * I_a,
+        )
+        matrix_col = MatrixFields.FieldMatrix(
+            (@name(foo), @name(foo)) => 5 * I_a,
+            (@name(a), @name(foo)) => 7 * I_a,
+        )
+        @test_all matrix_row .* matrix_col ==
+                  MatrixFields.FieldMatrix((@name(foo), @name(foo)) => 31 * I_a)
+    end
+
+    # The only entry of the product is the sum of a product of scaling entries
+    # and a product of Fields.
+    field = random_field(DiagonalMatrixRow{FT}, center_space)
+    mixed_row = MatrixFields.FieldMatrix(
+        (@name(foo), @name(foo)) => FT(2) * I,
+        (@name(foo), @name(a)) => field,
+    )
+    mixed_col = MatrixFields.FieldMatrix(
+        (@name(foo), @name(foo)) => FT(5) * I,
+        (@name(a), @name(foo)) => field,
+    )
+    product = Base.Broadcast.materialize(mixed_row .* mixed_col)
+    @test product[@name(foo), @name(foo)] ==
+          Base.Broadcast.materialize(
+        Base.broadcasted(+, (FT(10) * I,), Base.broadcasted(*, field, field)),
+    )
+end
