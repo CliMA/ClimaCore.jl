@@ -111,7 +111,7 @@ mutable struct Topology2D{
     # specific to this process
     local_elem_gidx::UnitRange{Int}
     neighbor_pids::Vector{Int}
-    send_elem_lidx::Vector{Int}
+    send_elem_lidx::VI
     send_elem_lengths::Vector{Int}
     recv_elem_gidx::Vector{Int}
     recv_elem_lengths::Vector{Int}
@@ -125,8 +125,8 @@ mutable struct Topology2D{
 
     local_neighbor_elem::VI
     local_neighbor_elem_offset::VI
-    ghost_neighbor_elem::Vector{Int}
-    ghost_neighbor_elem_offset::Vector{Int}
+    ghost_neighbor_elem::VI
+    ghost_neighbor_elem_offset::VI
 
     boundaries::BF
     nglobalvertices::Int
@@ -150,7 +150,7 @@ function Adapt.adapt_structure(to, topo::Topology2D)
         topo.elempid,
         topo.local_elem_gidx,
         topo.neighbor_pids,
-        topo.send_elem_lidx,
+        Adapt.adapt(to, topo.send_elem_lidx),
         topo.send_elem_lengths,
         topo.recv_elem_gidx,
         topo.recv_elem_lengths,
@@ -162,8 +162,8 @@ function Adapt.adapt_structure(to, topo::Topology2D)
         Adapt.adapt(to, topo.ghost_vertex_offset),
         Adapt.adapt(to, topo.local_neighbor_elem),
         Adapt.adapt(to, topo.local_neighbor_elem_offset),
-        topo.ghost_neighbor_elem,
-        topo.ghost_neighbor_elem_offset,
+        Adapt.adapt(to, topo.ghost_neighbor_elem),
+        Adapt.adapt(to, topo.ghost_neighbor_elem_offset),
         Adapt.adapt(to, topo.boundaries),
         topo.nglobalvertices,
         topo.nglobalfaces,
@@ -557,7 +557,7 @@ function _Topology2D(
         elempid,
         local_elem_gidx,
         send_elem_pids,
-        send_elem_lidx,
+        DA(send_elem_lidx),
         send_elem_lengths,
         recv_elem_gidx,
         recv_elem_lengths,
@@ -569,8 +569,8 @@ function _Topology2D(
         DA(ghost_vertex_offset),
         DA(local_neighbor_elem),
         DA(local_neighbor_elem_offset),
-        ghost_neighbor_elem,
-        ghost_neighbor_elem_offset,
+        DA(ghost_neighbor_elem),
+        DA(ghost_neighbor_elem_offset),
         boundaries,
         nglobalvertices,
         nglobalfaces,

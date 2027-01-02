@@ -8,7 +8,6 @@ using ClimaCore:
     Spaces,
     Limiters,
     Quadratures
-using ClimaCore: slab
 using Test
 
 using ClimaComms
@@ -82,4 +81,65 @@ ClimaComms.init(context)
     @test sum(ρq.x) ≈ total_ρq.x
     @test sum(ρq.y) ≈ total_ρq.y
     @test all(0 .<= parent(ρq) .<= 1)
+end
+
+# Each process compares its elements with those of the same space on one process.
+@testset "the limiter does not depend on the number of processes ($layout)" for layout in (
+    DataLayouts.VIJFH,
+    DataLayouts.VIJHF,
+)
+    function run_limiter(context, FT)
+        domain = Domains.RectangleDomain(
+            Domains.IntervalDomain(
+                Geometry.XPoint{FT}(0),
+                Geometry.XPoint{FT}(1);
+                periodic = true,
+            ),
+            Domains.IntervalDomain(
+                Geometry.YPoint{FT}(0),
+                Geometry.YPoint{FT}(1);
+                boundary_names = (:south, :north),
+            ),
+        )
+        topology = Topologies.Topology2D(context, Meshes.RectilinearMesh(domain, 6, 5))
+        horzspace = Spaces.SpectralElementSpace2D(
+            topology,
+            Quadratures.GLL{4}();
+            VIJH = layout,
+        )
+        z_domain = Domains.IntervalDomain(
+            Geometry.ZPoint{FT}(0),
+            Geometry.ZPoint{FT}(1);
+            boundary_names = (:bottom, :top),
+        )
+        z_mesh = Meshes.IntervalMesh(z_domain; nelems = 3)
+        vertspace =
+            Spaces.CenterFiniteDifferenceSpace(ClimaComms.device(context), z_mesh)
+        space = Spaces.ExtrudedFiniteDifferenceSpace(horzspace, vertspace)
+        (; x, y, z) = Fields.coordinate_field(space)
+        ρ = @. 2 + sin(7 * x + 3 * y + z)
+        q = @. NamedTuple{(:a, :b)}(tuple(cos(11 * x) * y * z, x + y^2 - z))
+        ρq = @. ρ * q
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq, ρ)
+        limited = @. 2 * ρq
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        return (topology, limiter, Array(parent(limited)))
+    end
+    for FT in (Float64, Float32)
+        (topology, limiter, limited) = run_limiter(context, FT)
+        single_context = ClimaComms.SingletonCommsContext(ClimaComms.device(context))
+        (_, single_limiter, single_limited) = run_limiter(single_context, FT)
+        bounds = Array(parent(limiter.q_bounds_nbr))
+        single_bounds = Array(parent(single_limiter.q_bounds_nbr))
+        @test limiter.ghost_buffer isa Topologies.GhostBuffer
+        @test Topologies.nghostelems(topology) > 0
+        @test all(isfinite, bounds)
+        element_dim = layout == DataLayouts.VIJFH ? 5 : 4
+        for (h, global_h) in enumerate(topology.local_elem_gidx)
+            @test bounds[:, :, :, :, h] == single_bounds[:, :, :, :, global_h]
+            @test selectdim(limited, element_dim, h) ==
+                  selectdim(single_limited, element_dim, global_h)
+        end
+    end
 end

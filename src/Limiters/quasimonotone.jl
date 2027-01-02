@@ -146,11 +146,13 @@ function QuasiMonotoneLimiter(
     )
 end
 
+# The component index comes before the element index,
+# because the ghost exchange sends contiguous elements.
 function make_q_bounds(ρq::DataLayouts.VIJHWithF{S}) where {S}
-    (; Nv, Nh, F) = DataLayouts.shape_params(ρq)
+    (; Nv, Nh) = DataLayouts.shape_params(ρq)
     Nf = DataLayouts.ncomponents(ρq)
-    array = similar(parent(ρq), DataLayouts.add_f_dim((Nv, 2, 1, size(ρq, 4)), Nf, Val(F)))
-    return DataLayouts.VIJHWithF{S, Nv, 2, 1, Nh, F}(array)
+    array = similar(parent(ρq), (Nv, 2, 1, Nf, size(ρq, 4)))
+    return DataLayouts.VIJFH{S, Nv, 2, 1, Nh}(array)
 end
 
 """
@@ -222,23 +224,39 @@ function compute_neighbor_bounds_local!(
     q_bounds = Base.broadcastable(limiter.q_bounds)
     q_bounds_nbr = limiter.q_bounds_nbr
     (Nv, _, _, Nh) = size(q_bounds_nbr)
-    for h in 1:Nh
-        for v in 1:Nv
-            slab_q_bounds = slab(q_bounds, v, h)
-            q_min = slab_q_bounds[1]
-            q_max = slab_q_bounds[2]
-            for h_nbr in Topologies.local_neighboring_elements(topology, h)
-                slab_q_bounds = slab(q_bounds, v, h_nbr)
-                q_min = min(q_min, slab_q_bounds[1])
-                q_max = max(q_max, slab_q_bounds[2])
-            end
-            slab_q_bounds_nbr = slab(q_bounds_nbr, v, h)
-            slab_q_bounds_nbr[1] = q_min
-            slab_q_bounds_nbr[2] = q_max
-        end
+    for h in 1:Nh, v in 1:Nv
+        neighbors = Topologies.local_neighboring_elements(topology, h)
+        compute_neighbor_bounds_slab!(q_bounds_nbr, q_bounds, q_bounds, neighbors, v, h)
     end
     call_post_op_callback() &&
         post_op_callback(limiter.q_bounds_nbr, limiter, ρ, dev)
+    return nothing
+end
+
+# Set `q_bounds_nbr` in element `h` at level `v` to the min and max of `q_bounds` there,
+# and of `source_bounds` in the elements `neighbors`.
+# `q_bounds` can be `q_bounds_nbr` itself, whose bounds are then widened in place.
+@inline function compute_neighbor_bounds_slab!(
+    q_bounds_nbr,
+    q_bounds,
+    source_bounds,
+    neighbors,
+    v,
+    h,
+)
+    @inbounds begin
+        slab_q_bounds = slab(q_bounds, v, h)
+        q_min = slab_q_bounds[1]
+        q_max = slab_q_bounds[2]
+        for h_nbr in neighbors
+            slab_source_bounds = slab(source_bounds, v, h_nbr)
+            q_min = min(q_min, slab_source_bounds[1])
+            q_max = max(q_max, slab_source_bounds[2])
+        end
+        slab_q_bounds_nbr = slab(q_bounds_nbr, v, h)
+        slab_q_bounds_nbr[1] = q_min
+        slab_q_bounds_nbr[2] = q_max
+    end
     return nothing
 end
 
@@ -250,40 +268,37 @@ its ghost neighbors, read from `limiter.ghost_buffer.recv_data`. Call it after t
 exchange has completed; it does nothing when `limiter.ghost_buffer` is not a
 `GhostBuffer`.
 
-!!! note
-
-    This function indexes slabs of the receive buffer from the host, so the distributed
-    limiter runs on CPUs only. With a `CUDADevice` and an `MPICommsContext`, it triggers
-    scalar indexing of a `CuArray`.
-
 Part of [`compute_bounds!`](@ref).
 """
+compute_neighbor_bounds_ghost!(
+    limiter::QuasiMonotoneLimiter,
+    topology::Topologies.AbstractTopology,
+) = compute_neighbor_bounds_ghost!(limiter, topology, ClimaComms.device(topology))
+
 function compute_neighbor_bounds_ghost!(
     limiter::QuasiMonotoneLimiter,
     topology::Topologies.AbstractTopology,
+    dev::ClimaComms.AbstractCPUDevice,
 )
     q_bounds_nbr = limiter.q_bounds_nbr
     (Nv, _, _, Nh) = size(q_bounds_nbr)
     if limiter.ghost_buffer isa Topologies.GhostBuffer
-        q_bounds_ghost = Base.broadcastable(limiter.ghost_buffer.recv_data)
-        for h in 1:Nh
-            for v in 1:Nv
-                slab_q_bounds = slab(q_bounds_nbr, v, h)
-                q_min = slab_q_bounds[1]
-                q_max = slab_q_bounds[2]
-                for gidx in Topologies.ghost_neighboring_elements(topology, h)
-                    ghost_slab_q_bounds = slab(q_bounds_ghost, v, gidx)
-                    q_min = min(q_min, ghost_slab_q_bounds[1])
-                    q_max = max(q_max, ghost_slab_q_bounds[2])
-                end
-                slab_q_bounds_nbr = slab(q_bounds_nbr, v, h)
-                slab_q_bounds_nbr[1] = q_min
-                slab_q_bounds_nbr[2] = q_max
-            end
+        q_bounds = Base.broadcastable(q_bounds_nbr)
+        ghost_bounds = Base.broadcastable(limiter.ghost_buffer.recv_data)
+        for h in 1:Nh, v in 1:Nv
+            neighbors = Topologies.ghost_neighboring_elements(topology, h)
+            compute_neighbor_bounds_slab!(
+                q_bounds_nbr,
+                q_bounds,
+                ghost_bounds,
+                neighbors,
+                v,
+                h,
+            )
         end
     end
     call_post_op_callback() &&
-        post_op_callback(limiter.q_bounds_nbr, limiter, topology)
+        post_op_callback(limiter.q_bounds_nbr, limiter, topology, dev)
     return nothing
 end
 

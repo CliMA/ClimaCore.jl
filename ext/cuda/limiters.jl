@@ -2,6 +2,8 @@ import ClimaCore.Limiters:
     QuasiMonotoneLimiter,
     compute_element_bounds!,
     compute_neighbor_bounds_local!,
+    compute_neighbor_bounds_ghost!,
+    compute_neighbor_bounds_slab!,
     apply_limiter!,
     apply_limit_slab!,
     PositivityLimiter,
@@ -29,7 +31,7 @@ function compute_element_bounds!(
     (Nv, _, _, Nh) = size(ρ_values)
     nthreads, nblocks = config_threadblock(Nv, Nh)
 
-    args = (limiter, ρq_values, ρ_values)
+    args = (limiter.q_bounds, ρq_values, ρ_values)
     auto_launch!(
         compute_element_bounds_kernel!,
         args;
@@ -42,13 +44,12 @@ function compute_element_bounds!(
 end
 
 
-function compute_element_bounds_kernel!(limiter, ρq, ρ)
+function compute_element_bounds_kernel!(q_bounds, ρq, ρ)
     (Nv, Ni, Nj, Nh) = size(ρ)
     n = (Nv, Nh)
     tidx = thread_index()
     @inbounds if 1 <= tidx <= prod(n)
         (v, h) = DataLayouts.cartesian_index_from_linear(n, tidx).I
-        (; q_bounds) = limiter
         local q_min, q_max
         slab_ρq = slab(ρq, v, h)
         slab_ρ = slab(ρ, v, h)
@@ -102,39 +103,71 @@ function compute_neighbor_bounds_local!(
     ρ,
     dev::ClimaComms.CUDADevice,
 )
-    topology = Spaces.topology(axes(ρ))
-    (Nv, _, _, Nh) = size(Fields.field_values(ρ))
+    (; q_bounds, q_bounds_nbr) = limiter
+    neighbors = neighbor_data(Spaces.topology(axes(ρ)))
+    launch_neighbor_bounds!(q_bounds_nbr, q_bounds, q_bounds, neighbors)
+    call_post_op_callback() &&
+        post_op_callback(q_bounds_nbr, limiter, ρ, dev)
+    return nothing
+end
+
+function compute_neighbor_bounds_ghost!(
+    limiter::QuasiMonotoneLimiter,
+    topology::Topologies.AbstractTopology,
+    dev::ClimaComms.CUDADevice,
+)
+    (; q_bounds_nbr, ghost_buffer) = limiter
+    if ghost_buffer isa Topologies.GhostBuffer
+        neighbors = (;
+            elems = topology.ghost_neighbor_elem,
+            offsets = topology.ghost_neighbor_elem_offset,
+        )
+        launch_neighbor_bounds!(
+            q_bounds_nbr,
+            q_bounds_nbr,
+            ghost_buffer.recv_data,
+            neighbors,
+        )
+    end
+    call_post_op_callback() &&
+        post_op_callback(limiter.q_bounds_nbr, limiter, topology, dev)
+    return nothing
+end
+
+# Set `q_bounds_nbr` in each element to the min and max of `q_bounds` in the element,
+# and of `source_bounds` in its `neighbors`.
+function launch_neighbor_bounds!(q_bounds_nbr, q_bounds, source_bounds, neighbors)
+    (Nv, _, _, Nh) = size(q_bounds_nbr)
     nthreads, nblocks = config_threadblock(Nv, Nh)
-    args = (limiter, neighbor_data(topology))
+    args = (
+        q_bounds_nbr,
+        Base.broadcastable(q_bounds),
+        Base.broadcastable(source_bounds),
+        neighbors,
+    )
     auto_launch!(
-        compute_neighbor_bounds_local_kernel!,
+        neighbor_bounds_kernel!,
         args;
         threads_s = nthreads,
         blocks_s = nblocks,
     )
-    call_post_op_callback() &&
-        post_op_callback(limiter.q_bounds, limiter, ρ, dev)
+    return nothing
 end
 
-function compute_neighbor_bounds_local_kernel!(limiter, neighbor_data)
-    (; q_bounds_nbr) = limiter
+function neighbor_bounds_kernel!(q_bounds_nbr, q_bounds, source_bounds, neighbors)
     (Nv, _, _, Nh) = size(q_bounds_nbr)
     n = (Nv, Nh)
     tidx = thread_index()
     @inbounds if 1 <= tidx <= prod(n)
         (v, h) = DataLayouts.cartesian_index_from_linear(n, tidx).I
-        q_bounds = Base.broadcastable(limiter.q_bounds)
-        slab_q_bounds = slab(q_bounds, v, h)
-        q_min = slab_q_bounds[1]
-        q_max = slab_q_bounds[2]
-        for h_nbr in neighboring_elements(neighbor_data, h)
-            slab_q_bounds = slab(q_bounds, v, h_nbr)
-            q_min = min(q_min, slab_q_bounds[1])
-            q_max = max(q_max, slab_q_bounds[2])
-        end
-        slab_q_bounds_nbr = slab(q_bounds_nbr, v, h)
-        slab_q_bounds_nbr[1] = q_min
-        slab_q_bounds_nbr[2] = q_max
+        compute_neighbor_bounds_slab!(
+            q_bounds_nbr,
+            q_bounds,
+            source_bounds,
+            neighboring_elements(neighbors, h),
+            v,
+            h,
+        )
     end
     return nothing
 end
@@ -150,7 +183,7 @@ function apply_limiter!(
     (Nv, _, _, Nh) = size(ρq_data)
     WJ = Spaces.local_geometry_data(axes(ρq)).WJ
     nthreads, nblocks = config_threadblock(Nv, Nh)
-    args = (limiter, ρq_data, Fields.field_values(ρ), WJ)
+    args = (limiter.q_bounds_nbr, limiter.rtol, ρq_data, Fields.field_values(ρ), WJ)
     auto_launch!(
         apply_limiter_kernel!,
         args;
@@ -161,8 +194,7 @@ function apply_limiter!(
     return nothing
 end
 
-function apply_limiter_kernel!(limiter::QuasiMonotoneLimiter, ρq_data, ρ_data, WJ_data)
-    (; q_bounds_nbr, rtol) = limiter
+function apply_limiter_kernel!(q_bounds_nbr, rtol, ρq_data, ρ_data, WJ_data)
     (Nv, _, _, Nh) = size(ρq_data)
     n = (Nv, Nh)
     tidx = thread_index()

@@ -4,6 +4,10 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] A `QuasiMonotoneLimiter` now works on several GPUs.
+- ![][badge-🐛bugfix] On several processes with the data layout `VIJHF`,
+  a `QuasiMonotoneLimiter` now uses the correct bounds for every tracer.
+  Results change for each tracer after the first.
 - ![][badge-🐛bugfix] A `QuasiMonotoneLimiter` now works on spaces
   with one horizontal dimension, such as an x-z plane.
 - ![][badge-🐛bugfix] The product of two `FieldMatrix`es can now have entries
