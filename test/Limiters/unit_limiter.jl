@@ -235,6 +235,40 @@ end
     @test_logs (:warn, r"did not converge") Limiters.apply_limiter!(ρq, ρ, limiter)
 end
 
+@testset "set_bounds!" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        space = rectangular_mesh_space(3, 3, true, true; FT, Nij = 4, comms_ctx)
+        coords = Fields.coordinate_field(space)
+        ρ = @. 1 + coords.y / 2
+        wave(x) = oftype(x, 0.3) + sin(6 * oftype(x, π) * x) # one period per element
+        ρq = @. ρ * NamedTuple{(:a, :b)}(tuple(wave(coords.x), wave(coords.y)))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        for (q_min, q_max) in ((0, Inf), (0, 1), (-Inf, 1))
+            limited = copy(ρq)
+            Limiters.set_bounds!(limiter, q_min, q_max)
+            Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+            for name in (:a, :b)
+                (before, after) = getproperty.((ρq, limited), name)
+                @test sum(after) ≈ sum(before)
+                @test minimum(after) >= q_min
+                @test maximum(@. after / ρ) <= q_max * (1 + 10 * eps(FT))
+                @test maximum(@. abs(after - before)) > 0.01
+            end
+        end
+        @test_throws ArgumentError Limiters.set_bounds!(limiter, 1, 0)
+        Limiters.set_bounds!(limiter, -Inf, Inf)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter)
+        @test limited == ρq
+        # The element mean of `a`, 0.3, is outside the bounds.
+        Limiters.set_bounds!(limiter, 1, 2)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test all(≈(FT(0.3)), Array(parent(@. limited.a / ρ)))
+    end
+end
+
 @testset "apply_limit_slab!" begin
     for FT in (Float64, Float32)
         q = DataLayouts.VIJFH{Tuple{FT, FT}, 1, 5, 5, 1}(

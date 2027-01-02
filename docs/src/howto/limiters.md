@@ -36,6 +36,14 @@ element's tracer mass.
     Limiters.apply_limiter!(y_new.ρq, y_new.ρ, limiter)
     ```
 
+For constant bounds, call `set_bounds!` once instead of `compute_bounds!` in each step.
+For example, with these bounds, the limiter removes negative values,
+except in an element with a negative mean:
+
+```julia
+Limiters.set_bounds!(limiter, 0, Inf)
+```
+
 On a distributed topology, `compute_bounds!` exchanges neighbor bounds
 across process boundaries. [`examples/plane/limiters_advection.jl`](https://github.com/CliMA/ClimaCore.jl/blob/main/examples/plane/limiters_advection.jl),
 [`examples/sphere/limiters_advection.jl`](https://github.com/CliMA/ClimaCore.jl/blob/main/examples/sphere/limiters_advection.jl), and

@@ -4,6 +4,10 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] The new function `Limiters.set_bounds!`
+  gives a `QuasiMonotoneLimiter` constant bounds.
+  For example, after `set_bounds!(limiter, 0, Inf)`, `apply_limiter!` removes negative values,
+  except in an element with a negative mean.
 - ![][badge-🐛bugfix] A `QuasiMonotoneLimiter` now works on several GPUs.
 - ![][badge-🐛bugfix] On several processes with the data layout `VIJHF`,
   a `QuasiMonotoneLimiter` now uses the correct bounds for every tracer.

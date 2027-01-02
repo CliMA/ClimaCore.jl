@@ -73,7 +73,8 @@ optimization is local to each element; the neighbors enter only through the boun
 # Fields
 
   - `q_bounds`: min and max of `q` in each element.
-  - `q_bounds_nbr`: min and max of `q` over each element and its neighbors.
+  - `q_bounds_nbr`: the bounds that `apply_limiter!` enforces:
+    min and max of `q` over each element and its neighbors, or the numbers of `set_bounds!`.
   - `ghost_buffer`: buffer for exchanging `q_bounds` with neighboring processes.
   - `rtol`: relative tolerance for the tracer mass change per element [-].
   - `convergence_stats`: `LimiterConvergenceStats` (or `NoConvergenceStats`) accumulated by
@@ -95,8 +96,9 @@ the largest relative mass error, and the smallest tracer mass;
 
 # Examples
 
-Call [`compute_bounds!`](@ref) on the fields at the start of the step, then
-[`apply_limiter!`](@ref) on the updated fields:
+Call [`compute_bounds!`](@ref) on the fields at the start of the step,
+then [`apply_limiter!`](@ref) on the updated fields.
+For constant bounds, call [`set_bounds!`](@ref) once instead of `compute_bounds!`.
 
 ```julia
 limiter = QuasiMonotoneLimiter(ρq)
@@ -346,15 +348,36 @@ function compute_bounds!(
         post_op_callback(limiter.q_bounds, limiter, ρq, ρ)
 end
 
+"""
+    set_bounds!(limiter::QuasiMonotoneLimiter, q_min, q_max)
 
+Set the bounds that [`apply_limiter!`](@ref) enforces to the numbers `q_min` and `q_max`.
 
+The bounds hold for `q = ρq / ρ` in each element, and for each component of `ρq`.
+They stay until the next call of `set_bounds!` or [`compute_bounds!`](@ref).
+`q_min` must not exceed `q_max`. A bound can be infinite.
+With `set_bounds!(limiter, 0, Inf)`, the limiter removes negative values,
+except in an element with a negative mean of `q`.
+Return `nothing`.
+"""
+function set_bounds!(limiter::QuasiMonotoneLimiter, q_min, q_max)
+    q_min <= q_max ||
+        throw(ArgumentError("The bounds must satisfy q_min <= q_max, got ($q_min, $q_max)"))
+    bounds = parent(limiter.q_bounds_nbr)
+    selectdim(bounds, 2, 1) .= q_min
+    selectdim(bounds, 2, 2) .= q_max
+    return nothing
+end
 
 """
     apply_limiter!(ρq, ρ, limiter::QuasiMonotoneLimiter; warn = true)
 
-Limit the tracer density `ρq` in place so that the concentration `q = ρq / ρ` at each
-node lies within the bounds computed by [`compute_bounds!`](@ref), while preserving the
-tracer mass of each element up to the relative tolerance `limiter.rtol`.
+Limit the tracer density `ρq` in place so that `q = ρq / ρ` lies within its bounds.
+
+The bounds are those of [`compute_bounds!`](@ref) or [`set_bounds!`](@ref).
+The tracer mass of each element is preserved up to the relative tolerance `limiter.rtol`.
+If the mean of `q` in an element is outside the bounds,
+all its nodes get this mean.
 
 Each element is processed by [`apply_limit_slab!`](@ref),
 with the density `ρ` times the quadrature weights
