@@ -477,7 +477,7 @@ function apply_limit_slab_field!(
 )
     FT = eltype(parent(field_ρq))
     (_, Ni, Nj, _) = size(field_ρq)
-    maxiter = Ni * Nj
+    maxiter = max(Ni, Nj)^2
 
     q_min = @inbounds field_q_bounds[1, 1, 1, 1]
     q_max = @inbounds field_q_bounds[1, 2, 1, 1]

@@ -11,6 +11,7 @@ using ClimaCore:
     Limiters,
     Quadratures
 using ClimaCore: slab
+using ClimaCore.CommonSpaces
 using Test
 
 # 2D mesh setup
@@ -153,6 +154,72 @@ end
     end
 end
 
+@testset "the bounds and the limiter in an x-z plane" begin
+    for FT in (Float64, Float32), periodic_x in (false, true)
+        # Three elements of width 1 in x, and two levels at z = 0 and z = 1
+        space = SliceXZSpace(
+            FT;
+            x_elem = 3,
+            x_min = 0,
+            x_max = 3,
+            periodic_x,
+            n_quad_points = 4,
+            z_elem = 2,
+            z_min = -0.5,
+            z_max = 1.5,
+            staggering = CellCenter(),
+        )
+        (; x, z) = Fields.coordinate_field(space)
+        ρ = ones(space)
+        ρq = @. ρ * (x + 10 * z)
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq, ρ)
+        bounds = Array(parent(limiter.q_bounds_nbr))
+        q_min = bounds[:, 1:1, :, :, :]
+        q_max = bounds[:, 2:2, :, :, :]
+        # One row per level, and one column per element
+        @test q_min[:, 1, 1, 1, :] == (periodic_x ? [0 0 0; 10 10 10] : [0 0 1; 10 10 11])
+        @test q_max[:, 1, 1, 1, :] == (periodic_x ? [3 3 3; 13 13 13] : [2 3 3; 12 13 13])
+
+        # The wave exceeds the bounds, and does not change the mean of an element.
+        @. ρq += 4 * sin(2 * FT(π) * x)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter)
+        @test !all(q_min .<= Array(parent(ρq)) .<= q_max)
+        @test all(q_min .<= Array(parent(limited)) .<= q_max)
+        @test sum(limited) ≈ sum(ρq)
+    end
+end
+
+@testset "elements of a plane converge if their mean is outside the bounds" begin
+    # Only the limiter on a CPU reports elements that do not converge.
+    device = ClimaComms.CPUSingleThreaded()
+    for FT in (Float64, Float32)
+        space = SliceXZSpace(
+            FT;
+            device,
+            x_elem = 500,
+            x_min = 0,
+            x_max = 500,
+            periodic_x = true,
+            n_quad_points = 4,
+            z_elem = 2,
+            z_min = 0,
+            z_max = 1,
+            staggering = CellCenter(),
+        )
+        (; x, z) = Fields.coordinate_field(space)
+        ρ = @. 2 + sin(5 * x + z)
+        ρq_start = @. ρ * (4 + sin(7 * x))
+        ρq = @. ρ * (1 + sin(7 * x))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq_start, ρ)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test sum(limited) ≈ sum(ρq)
+        @test limiter.convergence_stats.n_times_unconverged == 0
+    end
+end
 
 @testset "apply_limit_slab!" begin
     for FT in (Float64, Float32)

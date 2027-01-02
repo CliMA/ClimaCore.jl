@@ -4,6 +4,8 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-🐛bugfix] A `QuasiMonotoneLimiter` now works on spaces
+  with one horizontal dimension, such as an x-z plane.
 - ![][badge-🐛bugfix] The product of two `FieldMatrix`es can now have entries
   that only depend on `UniformScaling`s or `DiagonalMatrixRow`s. Such a product
   used to throw an "Invalid FieldMatrix entry" error.

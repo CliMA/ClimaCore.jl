@@ -71,6 +71,31 @@ function compute_element_bounds_kernel!(limiter, ρq, ρ)
     return nothing
 end
 
+# The data from which the kernel finds the local neighbors of an element.
+# `Topologies.local_neighboring_elements` cannot run in the kernel for an interval,
+# because an `IntervalTopology` keeps only its boundaries on the device.
+neighbor_data(topology::Topologies.Topology2D) = (;
+    elems = topology.local_neighbor_elem,
+    offsets = topology.local_neighbor_elem_offset,
+)
+neighbor_data(topology::Topologies.IntervalTopology) = (;
+    nelems = Topologies.nlocalelems(topology),
+    periodic = Topologies.isperiodic(topology),
+)
+
+@inline neighboring_elements((; elems, offsets)::NamedTuple{(:elems, :offsets)}, h) =
+    @inbounds view(elems, offsets[h]:(offsets[h + 1] - 1))
+# At a boundary, the element itself replaces the missing neighbor.
+@inline function neighboring_elements(
+    (; nelems, periodic)::NamedTuple{(:nelems, :periodic)},
+    h,
+)
+    (left_of_first, right_of_last) = periodic ? (nelems, 1) : (1, nelems)
+    return (
+        ifelse(h == 1, left_of_first, h - 1),
+        ifelse(h == nelems, right_of_last, h + 1),
+    )
+end
 
 function compute_neighbor_bounds_local!(
     limiter::QuasiMonotoneLimiter,
@@ -80,11 +105,7 @@ function compute_neighbor_bounds_local!(
     topology = Spaces.topology(axes(ρ))
     (Nv, _, _, Nh) = size(Fields.field_values(ρ))
     nthreads, nblocks = config_threadblock(Nv, Nh)
-    args = (
-        limiter,
-        topology.local_neighbor_elem,
-        topology.local_neighbor_elem_offset,
-    )
+    args = (limiter, neighbor_data(topology))
     auto_launch!(
         compute_neighbor_bounds_local_kernel!,
         args;
@@ -95,11 +116,7 @@ function compute_neighbor_bounds_local!(
         post_op_callback(limiter.q_bounds, limiter, ρ, dev)
 end
 
-function compute_neighbor_bounds_local_kernel!(
-    limiter,
-    local_neighbor_elem,
-    local_neighbor_elem_offset,
-)
+function compute_neighbor_bounds_local_kernel!(limiter, neighbor_data)
     (; q_bounds_nbr) = limiter
     (Nv, _, _, Nh) = size(q_bounds_nbr)
     n = (Nv, Nh)
@@ -110,10 +127,7 @@ function compute_neighbor_bounds_local_kernel!(
         slab_q_bounds = slab(q_bounds, v, h)
         q_min = slab_q_bounds[1]
         q_max = slab_q_bounds[2]
-        for lne in
-            local_neighbor_elem_offset[h]:(local_neighbor_elem_offset[h + 1] - 1)
-
-            h_nbr = local_neighbor_elem[lne]
+        for h_nbr in neighboring_elements(neighbor_data, h)
             slab_q_bounds = slab(q_bounds, v, h_nbr)
             q_min = min(q_min, slab_q_bounds[1])
             q_max = max(q_max, slab_q_bounds[2])

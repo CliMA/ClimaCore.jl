@@ -115,6 +115,8 @@ function opposing_face(topology::AbstractIntervalTopology, elem, face)
             else
                 return (0, 2, false)
             end
+        else
+            opelem = elem + 1
         end
         opface = 1
     end
