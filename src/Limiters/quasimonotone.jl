@@ -70,6 +70,9 @@ violate the bounds again, so the two steps are iterated until
 `abs(Δtracer_mass) <= rtol * tracer_mass` or `Nq^2` iterations have been done. The
 optimization is local to each element; the neighbors enter only through the bounds.
 
+If some nodes of an element are above the bounds and others below them,
+the result satisfies the bounds and conserves the mass, but a closer field can exist.
+
 The density `ρ` can also be zero or negative at some nodes.
 The limiter can therefore bound the ratio of any two quantities,
 such as the number of droplets per mass of cloud water.
@@ -102,10 +105,14 @@ Three cases are special:
         convergence_stats = LimiterConvergenceStats{eltype(parent(ρq))}(),
     )
 
-Create a limiter for the tracer density field `ρq`, where `q` is the tracer concentration
-per unit mass; `ρq` can be a scalar-valued or a struct-valued `Field`. `convergence_stats`
-records the number of `apply_limiter!` calls in which some element failed to converge,
-the largest relative mass error, and the smallest tracer mass;
+Create a limiter for the tracer density field `ρq`,
+where `q` is the tracer concentration per unit mass.
+`ρq` can be a scalar-valued or a struct-valued `Field`.
+
+`convergence_stats` records the number of `apply_limiter!` calls
+in which some element failed to converge,
+the largest mass change of a clipping step relative to the tracer mass,
+and the smallest tracer mass.
 `print_convergence_stats(limiter)` prints them.
 
 # Examples
@@ -133,12 +140,17 @@ end
     print_convergence_stats(limiter::QuasiMonotoneLimiter)
     print_convergence_stats(io::IO, stats)
 
-Print the convergence statistics accumulated by the
-[`Limiters.QuasiMonotoneLimiter`](@ref) `limiter` (to `stdout`), or the
-statistics object `stats` (to `io`): the number of elements in which the limiter
-iteration did not converge, the maximum relative error, and the minimum tracer
-mass. Nothing is printed if the limiter was constructed with
-`convergence_stats = NoConvergenceStats()`.
+Print the convergence statistics of the [`Limiters.QuasiMonotoneLimiter`](@ref) `limiter`
+to `stdout`, or the statistics object `stats` to `io`.
+
+The statistics are:
+
+  - the number of calls of `apply_limiter!` in which some element did not converge,
+  - the largest mass change of a clipping step relative to the tracer mass,
+  - the smallest tracer mass.
+
+They are accumulated only on CPU devices.
+Nothing is printed for a limiter with `convergence_stats = NoConvergenceStats()`.
 """
 print_convergence_stats(lim::QuasiMonotoneLimiter) =
     print_convergence_stats(stdout, lim.convergence_stats)
@@ -510,9 +522,10 @@ against the matching component of `slab_q_bounds`.
 
 # Returns
 
-A tuple `(converged, max_rel_err, min_tracer_mass)`: whether all components met the
-tolerance, the largest relative mass error, and the smallest absolute tracer mass over the
-components.
+A tuple `(converged, max_rel_err, min_tracer_mass)`:
+whether all components met the tolerance,
+the largest mass change of a clipping step relative to the tracer mass,
+and the smallest absolute tracer mass over the components.
 """
 function apply_limit_slab!(slab_ρq, slab_ρ, slab_WJ, slab_q_bounds, rtol)
     (_, Ni, Nj, _) = size(slab_ρq)
