@@ -48,6 +48,12 @@ function reset_convergence_stats!(lcs::LimiterConvergenceStats)
     return nothing
 end
 
+function convergence_stats_str(::NoConvergenceStats)
+    return "The limiter did not converge in some element.\n"
+end
+update_convergence_stats!(::NoConvergenceStats, max_rel_err, min_tracer_mass) = nothing
+reset_convergence_stats!(::NoConvergenceStats) = nothing
+
 """
     QuasiMonotoneLimiter
 
@@ -350,11 +356,12 @@ Limit the tracer density `ρq` in place so that the concentration `q = ρq / ρ`
 node lies within the bounds computed by [`compute_bounds!`](@ref), while preserving the
 tracer mass of each element up to the relative tolerance `limiter.rtol`.
 
-Each element is processed by [`apply_limit_slab!`](@ref), with the density `ρ` times the
-quadrature weights as the weights of the least-squares redistribution. When some element
-fails to converge, `limiter.convergence_stats` is updated. On CPU devices with
-`warn = true`, a call in which some element fails to converge prints the accumulated
-convergence statistics with `@warn`.
+Each element is processed by [`apply_limit_slab!`](@ref),
+with the density `ρ` times the quadrature weights
+as the weights of the least-squares redistribution.
+On CPU devices, if some element does not converge, `limiter.convergence_stats` is updated,
+and a warning is printed if `warn = true`.
+The warning contains the accumulated statistics, except with `NoConvergenceStats()`.
 
 Return `ρq` on CPU devices and `nothing` on CUDA devices.
 """

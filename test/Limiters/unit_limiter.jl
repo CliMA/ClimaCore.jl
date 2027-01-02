@@ -221,6 +221,20 @@ end
     end
 end
 
+@testset "elements that do not converge, without statistics" begin
+    # Only the limiter on a CPU reports elements that do not converge.
+    device = ClimaComms.CPUSingleThreaded()
+    space = rectangular_mesh_space(2, 2, false, false; Nij = 3, device)
+    ρ = ones(Float32, space)
+    ρq = 1 .+ Fields.coordinate_field(space).x
+    convergence_stats = Limiters.NoConvergenceStats()
+    # No element can reach a negative tolerance.
+    limiter = Limiters.QuasiMonotoneLimiter(ρq; rtol = -1.0f0, convergence_stats)
+    Limiters.compute_bounds!(limiter, ρq, ρ)
+    @test_logs Limiters.apply_limiter!(ρq, ρ, limiter; warn = false)
+    @test_logs (:warn, r"did not converge") Limiters.apply_limiter!(ρq, ρ, limiter)
+end
+
 @testset "apply_limit_slab!" begin
     for FT in (Float64, Float32)
         q = DataLayouts.VIJFH{Tuple{FT, FT}, 1, 5, 5, 1}(
