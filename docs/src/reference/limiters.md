@@ -23,6 +23,7 @@ Limiters.QuasiMonotoneLimiter
 Limiters.VerticalMassBorrowingLimiter
 Limiters.PositivityLimiter
 Limiters.compute_bounds!
+Limiters.set_bounds!
 Limiters.apply_limiter!
 Limiters.print_convergence_stats
 ```

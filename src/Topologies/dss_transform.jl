@@ -158,23 +158,23 @@ Base.@propagate_inbounds dss_untransform(
     Geometry.project(ax, targ, local_geometry)
 end
 
-# Whole-element halo exchange: `send_data`/`recv_data` hold entire neighbour
-# elements (indexed by `sidx`/`ridx`), in contrast to the perimeter-only
-# `DSSBuffer` and the face-strip `GhostFaceExchange`. Used by the
-# quasimonotone limiter (whose distributed test does not exercise the
-# exchange; see issue #1511).
+# Exchange of whole elements between processes.
+# `send_data` holds the local elements that other processes need, indexed by `sidx`,
+# and `recv_data` holds the ghost elements of this process, indexed by `ridx`.
+# In contrast, `DSSBuffer` holds only the perimeter, and `GhostFaceExchange` only face strips.
+# The quasimonotone limiter uses this exchange.
 struct GhostBuffer{G, D}
     graph_context::G
     send_data::D
     recv_data::D
 end
 
-recv_buffer(ghost::GhostBuffer) = ghost.recv_data
+create_ghost_buffer(data, topology::AbstractIntervalTopology) = nothing
 
-create_ghost_buffer(data, topology::AbstractTopology) = nothing
-
+# The exchange sends contiguous elements,
+# so the component index of `data` must come before the element index.
 function create_ghost_buffer(
-    data::DataLayouts.VIJHWithF,
+    data::DataLayouts.VIJFH,
     topology::Topology2D,
     Nhsend = nsendelems(topology),
     Nhrec = nrecvelems(topology),
@@ -184,7 +184,7 @@ function create_ghost_buffer(
         return nothing
     send_data = similar(data, Base.setindex(size(data), Nhsend, 4))
     recv_data = similar(data, Base.setindex(size(data), Nhrec, 4))
-    k = stride(parent(send_data), DataLayouts.f_dim(data) == 5 ? 4 : 5)
+    k = stride(parent(send_data), 5)
     graph_context = ClimaComms.graph_context(
         topology.context,
         parent(send_data),
@@ -205,21 +205,13 @@ neighboring processes need for their ghost elements. Returns `nothing`.
 """
 function fill_send_buffer!(
     topology::Topology2D,
-    data::DataLayouts.DataLayout,
+    data::DataLayouts.VIJFH,
     ghost_buffer::GhostBuffer,
 )
-    # NOTE: this copies one element per iteration, which is a separate kernel
-    # launch per send element when the arrays live on a GPU. That is
-    # inconsequential at the element counts this is currently used with (the
-    # limiter's ghost exchange), but a single gather over `send_elem_lidx`
-    # would be preferable if it is ever used with many send elements.
-    # The parent array stores H at dim 4 or 5, depending on where F is
-    h_dim = DataLayouts.f_dim(data) == 5 ? 4 : 5
-    send_array = parent(ghost_buffer.send_data)
-    data_array = parent(data)
-    for (sidx, lidx) in enumerate(topology.send_elem_lidx)
-        selectdim(send_array, h_dim, sidx) .= selectdim(data_array, h_dim, lidx)
-    end
+    # Without `@inbounds`, a GPU first checks the indices with a reduction,
+    # and the host waits for its result.
+    parent(ghost_buffer.send_data) .=
+        @inbounds view(parent(data), :, :, :, :, topology.send_elem_lidx)
     return nothing
 end
 

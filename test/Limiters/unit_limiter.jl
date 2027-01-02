@@ -11,6 +11,7 @@ using ClimaCore:
     Limiters,
     Quadratures
 using ClimaCore: slab
+using ClimaCore.CommonSpaces
 using Test
 
 # 2D mesh setup
@@ -153,6 +154,206 @@ end
     end
 end
 
+@testset "the bounds and the limiter in an x-z plane" begin
+    for FT in (Float64, Float32), periodic_x in (false, true)
+        # Three elements of width 1 in x, and two levels at z = 0 and z = 1
+        space = SliceXZSpace(
+            FT;
+            x_elem = 3,
+            x_min = 0,
+            x_max = 3,
+            periodic_x,
+            n_quad_points = 4,
+            z_elem = 2,
+            z_min = -0.5,
+            z_max = 1.5,
+            staggering = CellCenter(),
+        )
+        (; x, z) = Fields.coordinate_field(space)
+        ρ = ones(space)
+        ρq = @. ρ * (x + 10 * z)
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq, ρ)
+        bounds = Array(parent(limiter.q_bounds_nbr))
+        q_min = bounds[:, 1:1, :, :, :]
+        q_max = bounds[:, 2:2, :, :, :]
+        # One row per level, and one column per element
+        @test q_min[:, 1, 1, 1, :] == (periodic_x ? [0 0 0; 10 10 10] : [0 0 1; 10 10 11])
+        @test q_max[:, 1, 1, 1, :] == (periodic_x ? [3 3 3; 13 13 13] : [2 3 3; 12 13 13])
+
+        # The wave exceeds the bounds, and does not change the mean of an element.
+        @. ρq += 4 * sin(2 * FT(π) * x)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter)
+        @test !all(q_min .<= Array(parent(ρq)) .<= q_max)
+        @test all(q_min .<= Array(parent(limited)) .<= q_max)
+        @test sum(limited) ≈ sum(ρq)
+    end
+end
+
+@testset "elements of a plane converge if their mean is outside the bounds" begin
+    # Only the limiter on a CPU reports elements that do not converge.
+    device = ClimaComms.CPUSingleThreaded()
+    for FT in (Float64, Float32)
+        space = SliceXZSpace(
+            FT;
+            device,
+            x_elem = 500,
+            x_min = 0,
+            x_max = 500,
+            periodic_x = true,
+            n_quad_points = 4,
+            z_elem = 2,
+            z_min = 0,
+            z_max = 1,
+            staggering = CellCenter(),
+        )
+        (; x, z) = Fields.coordinate_field(space)
+        ρ = @. 2 + sin(5 * x + z)
+        ρq_start = @. ρ * (4 + sin(7 * x))
+        ρq = @. ρ * (1 + sin(7 * x))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq_start, ρ)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test sum(limited) ≈ sum(ρq)
+        @test limiter.convergence_stats.n_times_unconverged == 0
+    end
+end
+
+@testset "nodes and elements without positive density" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        # Three elements of width 1 in x. The density is zero in the last one,
+        # and not positive in a part of the second one.
+        space =
+            rectangular_mesh_space(3, 1, false, false; FT, x1max = 3, Nij = 4, comms_ctx)
+        (; x) = Fields.coordinate_field(space)
+        ρ = @. ifelse(x < FT(1.5), one(x), ifelse(x < 2, -one(x), zero(x)))
+        q = @. 1 + x
+        ρq = @. ifelse(ρ > 0, q, 7 * one(x))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq, ρ)
+        element(field, h) = Array(parent(slab(Fields.field_values(field), h)))
+        bounds(h) = Tuple(Array(parent(slab(limiter.q_bounds_nbr, h))))
+        q_max = maximum(element(q, 2)[element(ρ, 2) .> 0])
+        @test bounds(1) == (1, q_max)
+        @test bounds(2) == (1, q_max)
+        @test bounds(3) == (2, q_max)
+
+        # The tracer moves to the nodes of positive density, if the element has any.
+        Limiters.set_bounds!(limiter, 0, Inf)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test sum(limited) ≈ sum(ρq)
+        @test element(limited, 1) == element(ρq, 1)
+        @test all(iszero, element(limited, 2)[element(ρ, 2) .<= 0])
+        @test all(element(limited, 2)[element(ρ, 2) .> 0] .> 2)
+        @test element(limited, 3) == element(ρq, 3)
+
+        # A kernel on a GPU raises another error.
+        if device isa ClimaComms.AbstractCPUDevice
+            ρ_nan = @. ifelse(x < FT(0.1), FT(NaN), one(x))
+            @test_throws "must not be NaN" Limiters.apply_limiter!(
+                copy(ρq),
+                ρ_nan,
+                limiter,
+            )
+        end
+    end
+end
+
+@testset "a negative density counts as zero" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        space = rectangular_mesh_space(3, 3, true, true; FT, Nij = 4, comms_ctx)
+        (; x, y) = Fields.coordinate_field(space)
+        # Each element has nodes of positive and of negative density.
+        ρ = @. FT(0.3) + sin(7 * x + 5 * y)
+        ρ_nonnegative = max.(ρ, 0)
+        ρq = @. cos(11 * x) + 2 * y
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        function neighbor_bounds(density)
+            Limiters.compute_bounds!(limiter, ρq, density)
+            return Array(parent(limiter.q_bounds_nbr))
+        end
+        @test neighbor_bounds(ρ) == neighbor_bounds(ρ_nonnegative)
+        for (q_min, q_max) in ((0.5, 2), (-Inf, -0.5))
+            Limiters.set_bounds!(limiter, q_min, q_max)
+            (limited, expected) = (copy(ρq), copy(ρq))
+            Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+            Limiters.apply_limiter!(expected, ρ_nonnegative, limiter; warn = false)
+            @test limited == expected
+            @test sum(limited) ≈ sum(ρq)
+            @test all(iszero, Array(parent(limited))[Array(parent(ρ)) .<= 0])
+        end
+    end
+end
+
+@testset "a ratio that overflows" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    FT = Float32
+    space = rectangular_mesh_space(2, 1, false, false; FT, x1max = 2, Nij = 4, comms_ctx)
+    (; x) = Fields.coordinate_field(space)
+    ρ = fill(FT(1e-32), space)
+    ρq = @. 1 + FT(1e8) * x
+    limiter = Limiters.QuasiMonotoneLimiter(ρq)
+    Limiters.set_bounds!(limiter, 0, Inf)
+    limited = copy(ρq)
+    Limiters.apply_limiter!(limited, ρ, limiter)
+    @test limited == ρq
+end
+
+@testset "elements that do not converge, without statistics" begin
+    # Only the limiter on a CPU reports elements that do not converge.
+    device = ClimaComms.CPUSingleThreaded()
+    space = rectangular_mesh_space(2, 2, false, false; Nij = 3, device)
+    ρ = ones(Float32, space)
+    ρq = 1 .+ Fields.coordinate_field(space).x
+    convergence_stats = Limiters.NoConvergenceStats()
+    # No element can reach a negative tolerance.
+    limiter = Limiters.QuasiMonotoneLimiter(ρq; rtol = -1.0f0, convergence_stats)
+    Limiters.compute_bounds!(limiter, ρq, ρ)
+    @test_logs Limiters.apply_limiter!(ρq, ρ, limiter; warn = false)
+    @test_logs (:warn, r"did not converge") Limiters.apply_limiter!(ρq, ρ, limiter)
+end
+
+@testset "set_bounds!" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        space = rectangular_mesh_space(3, 3, true, true; FT, Nij = 4, comms_ctx)
+        coords = Fields.coordinate_field(space)
+        ρ = @. 1 + coords.y / 2
+        wave(x) = oftype(x, 0.3) + sin(6 * oftype(x, π) * x) # one period per element
+        ρq = @. ρ * NamedTuple{(:a, :b)}(tuple(wave(coords.x), wave(coords.y)))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        for (q_min, q_max) in ((0, Inf), (0, 1), (-Inf, 1))
+            limited = copy(ρq)
+            Limiters.set_bounds!(limiter, q_min, q_max)
+            Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+            for name in (:a, :b)
+                (before, after) = getproperty.((ρq, limited), name)
+                @test sum(after) ≈ sum(before)
+                @test minimum(after) >= q_min
+                @test maximum(@. after / ρ) <= q_max * (1 + 10 * eps(FT))
+                @test maximum(@. abs(after - before)) > 0.01
+            end
+        end
+        @test_throws ArgumentError Limiters.set_bounds!(limiter, 1, 0)
+        Limiters.set_bounds!(limiter, -Inf, Inf)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter)
+        @test limited == ρq
+        # The element mean of `a`, 0.3, is outside the bounds.
+        Limiters.set_bounds!(limiter, 1, 2)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test all(≈(FT(0.3)), Array(parent(@. limited.a / ρ)))
+    end
+end
 
 @testset "apply_limit_slab!" begin
     for FT in (Float64, Float32)

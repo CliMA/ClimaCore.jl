@@ -639,6 +639,19 @@ steps:
           slurm_ntasks: 3
           modules: climacommon/2026_10_30-1.13.3
 
+      - label: "Unit: cuda limiters 2-process test"
+        key: gpu_unit_limiters_distributed
+        retry: *retry_policy
+        command: "srun julia --color=yes --check-bounds=yes --project=.buildkite test/Limiters/distributed/dlimiter.jl"
+        timeout_in_minutes: 15
+        env:
+          CLIMACOMMS_CONTEXT: "MPI"
+          CLIMACOMMS_DEVICE: "CUDA"
+        agents:
+          slurm_ntasks: 2
+          slurm_gpus: 2
+          modules: climacommon/2026_10_30-1.13.3
+
   # TODO: improve performance label: [inference, allocs, flops, latency, benchmark, boundscheck]
   # TODO: use perf env for perf jobs, or merge test/perf envs
   - group: "Perf: DataLayouts"
