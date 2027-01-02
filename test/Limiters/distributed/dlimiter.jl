@@ -117,7 +117,8 @@ end
             Spaces.CenterFiniteDifferenceSpace(ClimaComms.device(context), z_mesh)
         space = Spaces.ExtrudedFiniteDifferenceSpace(horzspace, vertspace)
         (; x, y, z) = Fields.coordinate_field(space)
-        ρ = @. 2 + sin(7 * x + 3 * y + z)
+        # Some elements have no positive density. Their bounds come only from the neighbors.
+        ρ = @. max(sin(7 * x + 3 * y + z), 0)
         q = @. NamedTuple{(:a, :b)}(tuple(cos(11 * x) * y * z, x + y^2 - z))
         ρq = @. ρ * q
         limiter = Limiters.QuasiMonotoneLimiter(ρq)

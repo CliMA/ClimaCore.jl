@@ -221,6 +221,92 @@ end
     end
 end
 
+@testset "nodes and elements without positive density" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        # Three elements of width 1 in x. The density is zero in the last one,
+        # and not positive in a part of the second one.
+        space =
+            rectangular_mesh_space(3, 1, false, false; FT, x1max = 3, Nij = 4, comms_ctx)
+        (; x) = Fields.coordinate_field(space)
+        ρ = @. ifelse(x < FT(1.5), one(x), ifelse(x < 2, -one(x), zero(x)))
+        q = @. 1 + x
+        ρq = @. ifelse(ρ > 0, q, 7 * one(x))
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        Limiters.compute_bounds!(limiter, ρq, ρ)
+        element(field, h) = Array(parent(slab(Fields.field_values(field), h)))
+        bounds(h) = Tuple(Array(parent(slab(limiter.q_bounds_nbr, h))))
+        q_max = maximum(element(q, 2)[element(ρ, 2) .> 0])
+        @test bounds(1) == (1, q_max)
+        @test bounds(2) == (1, q_max)
+        @test bounds(3) == (2, q_max)
+
+        # The tracer moves to the nodes of positive density, if the element has any.
+        Limiters.set_bounds!(limiter, 0, Inf)
+        limited = copy(ρq)
+        Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+        @test sum(limited) ≈ sum(ρq)
+        @test element(limited, 1) == element(ρq, 1)
+        @test all(iszero, element(limited, 2)[element(ρ, 2) .<= 0])
+        @test all(element(limited, 2)[element(ρ, 2) .> 0] .> 2)
+        @test element(limited, 3) == element(ρq, 3)
+
+        # A kernel on a GPU raises another error.
+        if device isa ClimaComms.AbstractCPUDevice
+            ρ_nan = @. ifelse(x < FT(0.1), FT(NaN), one(x))
+            @test_throws "must not be NaN" Limiters.apply_limiter!(
+                copy(ρq),
+                ρ_nan,
+                limiter,
+            )
+        end
+    end
+end
+
+@testset "a negative density counts as zero" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    for FT in (Float64, Float32)
+        space = rectangular_mesh_space(3, 3, true, true; FT, Nij = 4, comms_ctx)
+        (; x, y) = Fields.coordinate_field(space)
+        # Each element has nodes of positive and of negative density.
+        ρ = @. FT(0.3) + sin(7 * x + 5 * y)
+        ρ_nonnegative = max.(ρ, 0)
+        ρq = @. cos(11 * x) + 2 * y
+        limiter = Limiters.QuasiMonotoneLimiter(ρq)
+        function neighbor_bounds(density)
+            Limiters.compute_bounds!(limiter, ρq, density)
+            return Array(parent(limiter.q_bounds_nbr))
+        end
+        @test neighbor_bounds(ρ) == neighbor_bounds(ρ_nonnegative)
+        for (q_min, q_max) in ((0.5, 2), (-Inf, -0.5))
+            Limiters.set_bounds!(limiter, q_min, q_max)
+            (limited, expected) = (copy(ρq), copy(ρq))
+            Limiters.apply_limiter!(limited, ρ, limiter; warn = false)
+            Limiters.apply_limiter!(expected, ρ_nonnegative, limiter; warn = false)
+            @test limited == expected
+            @test sum(limited) ≈ sum(ρq)
+            @test all(iszero, Array(parent(limited))[Array(parent(ρ)) .<= 0])
+        end
+    end
+end
+
+@testset "a ratio that overflows" begin
+    device = ClimaComms.device()
+    comms_ctx = ClimaComms.SingletonCommsContext(device)
+    FT = Float32
+    space = rectangular_mesh_space(2, 1, false, false; FT, x1max = 2, Nij = 4, comms_ctx)
+    (; x) = Fields.coordinate_field(space)
+    ρ = fill(FT(1e-32), space)
+    ρq = @. 1 + FT(1e8) * x
+    limiter = Limiters.QuasiMonotoneLimiter(ρq)
+    Limiters.set_bounds!(limiter, 0, Inf)
+    limited = copy(ρq)
+    Limiters.apply_limiter!(limited, ρ, limiter)
+    @test limited == ρq
+end
+
 @testset "elements that do not converge, without statistics" begin
     # Only the limiter on a CPU reports elements that do not converge.
     device = ClimaComms.CPUSingleThreaded()

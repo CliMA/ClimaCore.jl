@@ -70,6 +70,20 @@ violate the bounds again, so the two steps are iterated until
 `abs(Δtracer_mass) <= rtol * tracer_mass` or `Nq^2` iterations have been done. The
 optimization is local to each element; the neighbors enter only through the bounds.
 
+The density `ρ` can also be zero or negative at some nodes.
+The limiter can therefore bound the ratio of any two quantities,
+such as the number of droplets per mass of cloud water.
+Three cases are special:
+
+  - At a node without positive `ρ`, `q` sets no bound, `ρq` becomes zero,
+    and the tracer moves to the other nodes of the element.
+  - An element without a node of positive `ρ` does not change.
+    The same holds if `ρ` is so small that the mean of `q` overflows.
+  - If the mean of `q` in an element is outside the bounds,
+    all its nodes of positive `ρ` get this mean.
+    This mean is the integral of `ρq` over the integral of `ρ`,
+    where a negative `ρ` counts as zero.
+
 # Fields
 
   - `q_bounds`: min and max of `q` in each element.
@@ -166,8 +180,10 @@ end
 """
     compute_element_bounds!(limiter::QuasiMonotoneLimiter, ρq, ρ)
 
-Compute the min and max of `q = ρq / ρ` over the nodes of each element and store them in
-`limiter.q_bounds`.
+Store the min and max of `q = ρq / ρ` in each element in `limiter.q_bounds`.
+
+Only the nodes of positive `ρ` count.
+Without such a node, the bounds of the element are `(Inf, -Inf)`.
 
 Part of [`compute_bounds!`](@ref).
 """
@@ -184,31 +200,33 @@ function compute_element_bounds!(
     ρ_data = Base.broadcastable(Fields.field_values(ρ))
     ρq_data = Base.broadcastable(Fields.field_values(ρq))
     q_bounds = limiter.q_bounds
-    (Nv, Ni, Nj, Nh) = size(ρq_data)
-    for h in 1:Nh
-        for v in 1:Nv
-            slab_ρq = slab(ρq_data, v, h)
-            slab_ρ = slab(ρ_data, v, h)
-            local q_min, q_max
-            for j in 1:Nj
-                for i in 1:Ni
-                    q = slab_ρq[1, i, j, 1] / slab_ρ[1, i, j, 1]
-                    if i == 1 && j == 1
-                        q_min = q
-                        q_max = q
-                    else
-                        q_min = min(q_min, q)
-                        q_max = max(q_max, q)
-                    end
-                end
-            end
-            slab_q_bounds = slab(q_bounds, v, h)
-            slab_q_bounds[1] = q_min
-            slab_q_bounds[2] = q_max
-        end
+    (Nv, _, _, Nh) = size(ρq_data)
+    for h in 1:Nh, v in 1:Nv
+        compute_element_bounds_slab!(
+            slab(q_bounds, v, h),
+            slab(ρq_data, v, h),
+            slab(ρ_data, v, h),
+        )
     end
     call_post_op_callback() &&
         post_op_callback(limiter.q_bounds, limiter, ρq, ρ, dev)
+    return nothing
+end
+
+# Store the min and max of q = ρq / ρ over the nodes of positive ρ of one element.
+# Without such a node, the bounds are (Inf, -Inf), which do not change those of the neighbors.
+@inline function compute_element_bounds_slab!(slab_q_bounds, slab_ρq, slab_ρ)
+    (_, Ni, Nj, _) = size(slab_ρq)
+    q_min = inv(zero(@inbounds slab_ρq[1, 1, 1, 1]))
+    q_max = -q_min
+    @inbounds for j in 1:Nj, i in 1:Ni
+        ρ = slab_ρ[1, i, j, 1]
+        q = slab_ρq[1, i, j, 1] / ρ
+        q_min = ifelse(ρ <= 0, q_min, min(q_min, q))
+        q_max = ifelse(ρ <= 0, q_max, max(q_max, q))
+    end
+    @inbounds slab_q_bounds[1] = q_min
+    @inbounds slab_q_bounds[2] = q_max
     return nothing
 end
 
@@ -324,6 +342,11 @@ The steps are:
  3. [`compute_neighbor_bounds_local!`](@ref) widens the bounds with the local neighbors.
  4. If distributed, complete the ghost exchange and widen the bounds with the ghost
     neighbors in [`compute_neighbor_bounds_ghost!`](@ref).
+
+If neither an element nor its neighbors have a node of positive `ρ`,
+the bounds of the element are `(Inf, -Inf)`.
+If some of its nodes have a positive `ρ` when [`apply_limiter!`](@ref) is called,
+these nodes all get the element mean of `q`.
 """
 function compute_bounds!(
     limiter::QuasiMonotoneLimiter,
@@ -357,7 +380,8 @@ The bounds hold for `q = ρq / ρ` in each element, and for each component of `�
 They stay until the next call of `set_bounds!` or [`compute_bounds!`](@ref).
 `q_min` must not exceed `q_max`. A bound can be infinite.
 With `set_bounds!(limiter, 0, Inf)`, the limiter removes negative values,
-except in an element with a negative mean of `q`.
+except in an element with a negative mean of `q` or without a node of positive `ρ`
+(see [`QuasiMonotoneLimiter`](@ref)).
 Return `nothing`.
 """
 function set_bounds!(limiter::QuasiMonotoneLimiter, q_min, q_max)
@@ -376,8 +400,8 @@ Limit the tracer density `ρq` in place so that `q = ρq / ρ` lies within its b
 
 The bounds are those of [`compute_bounds!`](@ref) or [`set_bounds!`](@ref).
 The tracer mass of each element is preserved up to the relative tolerance `limiter.rtol`.
-If the mean of `q` in an element is outside the bounds,
-all its nodes get this mean.
+[`QuasiMonotoneLimiter`](@ref) states what happens where `ρ` is not positive,
+and in an element whose mean of `q` is outside the bounds.
 
 Each element is processed by [`apply_limit_slab!`](@ref),
 with the density `ρ` times the quadrature weights
@@ -451,13 +475,17 @@ end
         ntuple(Val, Val(fieldcount(eltype(data)))),
     )
 
-# Compute ∫ρ in its own function, so that the total is not reassigned in
-# apply_limit_slab!, where its capture by the unrolled_map closure would
-# require it to be wrapped in a Core.Box
+# The density of a node, where a negative one counts as zero.
+# `max(ρ, 0)` gives the same values, also for NaN, but is slower on a GPU in `Float64`.
+@inline nonnegative_part(ρ) = ifelse(ρ < 0, zero(ρ), ρ)
+
+# Compute ∫max(ρ, 0) in its own function,
+# so that the total is not reassigned in apply_limit_slab!,
+# where its capture by the unrolled_map closure would require a Core.Box.
 @inline function slab_total_mass(slab_ρ, slab_WJ, Ni, Nj)
     total_mass = zero(eltype(parent(slab_ρ)))
     @inbounds for j in 1:Nj, i in 1:Ni
-        total_mass += slab_ρ[1, i, j, 1] * slab_WJ[1, i, j, 1]
+        total_mass += nonnegative_part(slab_ρ[1, i, j, 1]) * slab_WJ[1, i, j, 1]
     end
     return total_mass
 end
@@ -469,12 +497,16 @@ Limit the nodal values of one element's tracer density `slab_ρq` in place so th
 `q = ρq / ρ` lies within `slab_q_bounds`, the min and max for the element, given the
 density `slab_ρ` and the quadrature weights times Jacobians `slab_WJ`.
 
-The bounds are first widened to include the element mean of `q`, so that a solution exists.
-Values outside the bounds are clipped, and the resulting tracer mass change is
-redistributed over the nodes not at a bound, in proportion to `slab_ρ * slab_WJ`, until the
-relative mass change is at most `rtol` or `Nq^2` iterations have been done. Each component
-of a struct-valued `slab_ρq` is limited independently against the matching component of
-`slab_q_bounds`.
+An element does not change if no node has a positive `slab_ρ`, or if the mean of `q` overflows.
+Otherwise, the bounds are first widened to include the element mean of `q`,
+so that a solution exists.
+Values outside the bounds are clipped.
+The tracer mass that the clipping removes or adds is redistributed over the nodes not at a bound,
+in proportion to `slab_ρ * slab_WJ`, where a negative density counts as zero.
+Both steps repeat until the relative mass change is at most `rtol`,
+or until `Nq^2` iterations have been done.
+Each component of a struct-valued `slab_ρq` is limited independently
+against the matching component of `slab_q_bounds`.
 
 # Returns
 
@@ -486,7 +518,7 @@ function apply_limit_slab!(slab_ρq, slab_ρ, slab_WJ, slab_q_bounds, rtol)
     (_, Ni, Nj, _) = size(slab_ρq)
 
     total_mass = slab_total_mass(slab_ρ, slab_WJ, Ni, Nj)
-    @assert total_mass > 0
+    isnan(total_mass) && error("The density must not be NaN")
 
     field_results = unrolled_map(
         (field_ρq, field_q_bounds) -> apply_limit_slab_field!(
@@ -532,7 +564,7 @@ function apply_limit_slab_field!(
     min_tracer_mass = FT(Inf)
     rel_err = zero(FT)
 
-    # 2) compute ∫ρq
+    # Compute ∫ρq
     tracer_mass = zero(FT)
     @inbounds for j in 1:Nj, i in 1:Ni
         tracer_mass += field_ρq[1, i, j, 1] * slab_WJ[1, i, j, 1]
@@ -541,16 +573,20 @@ function apply_limit_slab_field!(
     # TODO: Should this condition be enforced? (It isn't in HOMME.)
     # @assert tracer_mass >= 0
 
-    # 3) set bounds
+    # Widen the bounds to include the mean
     q_avg = tracer_mass / total_mass
-    q_min = min(q_min, q_avg)
-    q_max = max(q_max, q_avg)
+    # The mean is not finite without a positive density,
+    # and if it overflows for a tiny density. The element then does not change.
+    isfinite(q_avg) || return (converged, max_rel_err, min_tracer_mass)
+    # Infinite bounds become finite, because their product with a zero density is NaN.
+    q_min = max(min(q_min, q_avg), -floatmax(FT))
+    q_max = min(max(q_max, q_avg), floatmax(FT))
 
-    # 3) modify ρq
+    # Clip and redistribute ρq
     @inbounds for iter in 1:maxiter
         Δtracer_mass = zero(FT)
         for j in 1:Nj, i in 1:Ni
-            ρ = slab_ρ[1, i, j, 1]
+            ρ = nonnegative_part(slab_ρ[1, i, j, 1])
             ρq = field_ρq[1, i, j, 1]
             ρq_max = ρ * q_max
             ρq_min = ρ * q_min
@@ -578,7 +614,7 @@ function apply_limit_slab_field!(
         if Δtracer_mass > 0 # add mass
             total_mass_at_Δ_points = zero(FT)
             for j in 1:Nj, i in 1:Ni
-                ρ = slab_ρ[1, i, j, 1]
+                ρ = nonnegative_part(slab_ρ[1, i, j, 1])
                 ρq = field_ρq[1, i, j, 1]
                 w = slab_WJ[1, i, j, 1]
                 if ρq < ρ * q_max
@@ -587,7 +623,7 @@ function apply_limit_slab_field!(
             end
             Δq_at_Δ_points = Δtracer_mass / total_mass_at_Δ_points
             for j in 1:Nj, i in 1:Ni
-                ρ = slab_ρ[1, i, j, 1]
+                ρ = nonnegative_part(slab_ρ[1, i, j, 1])
                 ρq = field_ρq[1, i, j, 1]
                 if ρq < ρ * q_max
                     field_ρq[1, i, j, 1] += ρ * Δq_at_Δ_points
@@ -596,7 +632,7 @@ function apply_limit_slab_field!(
         else # remove mass
             total_mass_at_Δ_points = zero(FT)
             for j in 1:Nj, i in 1:Ni
-                ρ = slab_ρ[1, i, j, 1]
+                ρ = nonnegative_part(slab_ρ[1, i, j, 1])
                 ρq = field_ρq[1, i, j, 1]
                 w = slab_WJ[1, i, j, 1]
                 if ρq > ρ * q_min
@@ -605,7 +641,7 @@ function apply_limit_slab_field!(
             end
             Δq_at_Δ_points = Δtracer_mass / total_mass_at_Δ_points
             for j in 1:Nj, i in 1:Ni
-                ρ = slab_ρ[1, i, j, 1]
+                ρ = nonnegative_part(slab_ρ[1, i, j, 1])
                 ρq = field_ρq[1, i, j, 1]
                 if ρq > ρ * q_min
                     field_ρq[1, i, j, 1] += ρ * Δq_at_Δ_points

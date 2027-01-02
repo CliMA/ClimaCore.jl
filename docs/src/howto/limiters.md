@@ -36,9 +36,30 @@ element's tracer mass.
     Limiters.apply_limiter!(y_new.ρq, y_new.ρ, limiter)
     ```
 
+The limiter can also bound the ratio of two other quantities,
+such as the number `ρn_lcl` of droplets per mass `ρq_lcl` of cloud water.
+A limiter stores one set of bounds, so create one for each ratio:
+
+```julia
+limiter_n = Limiters.QuasiMonotoneLimiter(y.ρn_lcl)
+Limiters.compute_bounds!(limiter_n, y.ρn_lcl, y.ρq_lcl)
+Limiters.apply_limiter!(y_new.ρn_lcl, y_new.ρq_lcl, limiter_n)
+```
+
+The density, here `ρq_lcl`, can be zero or negative at some nodes:
+
+  - Such a node sets no bound, and its tracer moves to the other nodes of the element.
+  - An element in which no node has a positive density does not change.
+  - If a cloud forms in an element after `compute_bounds!`,
+    and neither the element nor its neighbors contained cloud water before,
+    all its nodes with cloud water get the mean ratio of the element.
+
+If the density is only a rounding error, the ratio is arbitrary.
+Set such a density to zero before the calls.
+
 For constant bounds, call `set_bounds!` once instead of `compute_bounds!` in each step.
 For example, with these bounds, the limiter removes negative values,
-except in an element with a negative mean:
+except in an element with a negative mean or without a node of positive density:
 
 ```julia
 Limiters.set_bounds!(limiter, 0, Inf)

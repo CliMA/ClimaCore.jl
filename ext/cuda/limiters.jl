@@ -1,6 +1,7 @@
 import ClimaCore.Limiters:
     QuasiMonotoneLimiter,
     compute_element_bounds!,
+    compute_element_bounds_slab!,
     compute_neighbor_bounds_local!,
     compute_neighbor_bounds_ghost!,
     compute_neighbor_bounds_slab!,
@@ -45,29 +46,12 @@ end
 
 
 function compute_element_bounds_kernel!(q_bounds, ρq, ρ)
-    (Nv, Ni, Nj, Nh) = size(ρ)
+    (Nv, _, _, Nh) = size(ρ)
     n = (Nv, Nh)
     tidx = thread_index()
     @inbounds if 1 <= tidx <= prod(n)
         (v, h) = DataLayouts.cartesian_index_from_linear(n, tidx).I
-        local q_min, q_max
-        slab_ρq = slab(ρq, v, h)
-        slab_ρ = slab(ρ, v, h)
-        for j in 1:Nj
-            for i in 1:Ni
-                q = slab_ρq[1, i, j, 1] / slab_ρ[1, i, j, 1]
-                if i == 1 && j == 1
-                    q_min = q
-                    q_max = q
-                else
-                    q_min = min(q_min, q)
-                    q_max = max(q_max, q)
-                end
-            end
-        end
-        slab_q_bounds = slab(q_bounds, v, h)
-        slab_q_bounds[1] = q_min
-        slab_q_bounds[2] = q_max
+        compute_element_bounds_slab!(slab(q_bounds, v, h), slab(ρq, v, h), slab(ρ, v, h))
     end
     return nothing
 end

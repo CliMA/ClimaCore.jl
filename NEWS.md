@@ -4,10 +4,16 @@ ClimaCore.jl Release Notes
 main
 -------
 
+- ![][badge-✨feature/enhancement] A `Limiters.QuasiMonotoneLimiter` accepts a density
+  that is zero or negative at some nodes.
+  It can therefore bound the ratio of any two quantities,
+  such as the number of droplets per mass of cloud water.
+  Results change only in elements with such a node, in their neighbors,
+  and where the ratio overflows.
 - ![][badge-✨feature/enhancement] The new function `Limiters.set_bounds!`
   gives a `QuasiMonotoneLimiter` constant bounds.
   For example, after `set_bounds!(limiter, 0, Inf)`, `apply_limiter!` removes negative values,
-  except in an element with a negative mean.
+  except in an element with a negative mean or without a node of positive density.
 - ![][badge-🐛bugfix] A `QuasiMonotoneLimiter` now works on several GPUs.
 - ![][badge-🐛bugfix] On several processes with the data layout `VIJHF`,
   a `QuasiMonotoneLimiter` now uses the correct bounds for every tracer.
